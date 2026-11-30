@@ -1,6 +1,7 @@
 import express from "express";
 import { z } from "zod";
 import Customer from "../models/Customer.js";
+import Expense from "../models/Expense.js";
 import Invoice from "../models/Invoice.js";
 import Product from "../models/Product.js";
 import Supplier from "../models/Supplier.js";
@@ -126,6 +127,255 @@ router.get("/details", async (req, res, next) => {
     return res.json({
       success: true,
       data: allItems.slice((page - 1) * limit, page * limit),
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/sales-by-day", async (req, res, next) => {
+  try {
+    const page = Math.max(Number(req.query.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 100);
+    const filter = {
+      shop: req.shopId,
+      status: "Completed",
+      type: { $in: ["Cash Sale", "Sales Return", "Payment Received", "Reversal"] },
+    };
+    if (req.query.from || req.query.to) {
+      filter.transactionDate = {};
+      if (req.query.from) {
+        const from = new Date(req.query.from);
+        if (Number.isNaN(from.getTime())) return res.status(400).json({ success: false, message: "Invalid from date." });
+        filter.transactionDate.$gte = from;
+      }
+      if (req.query.to) {
+        const to = new Date(req.query.to);
+        if (Number.isNaN(to.getTime())) return res.status(400).json({ success: false, message: "Invalid to date." });
+        to.setHours(23, 59, 59, 999);
+        filter.transactionDate.$lte = to;
+      }
+    }
+
+    const transactions = await Transaction.find(filter)
+      .select("_id type amountPaise amountPaidPaise gstPaise reversalOf transactionDate")
+      .lean();
+    const saleIds = transactions
+      .filter((transaction) => transaction.type === "Cash Sale")
+      .map((transaction) => transaction._id);
+    const [invoices, reversedOriginals] = await Promise.all([
+      Invoice.find({ shop: req.shopId, transaction: { $in: saleIds } })
+        .select("transaction gstPaise")
+        .lean(),
+      Transaction.find({
+        shop: req.shopId,
+        _id: { $in: transactions.filter((item) => item.type === "Reversal" && item.reversalOf).map((item) => item.reversalOf) },
+      }).select("_id type amountPaidPaise").lean(),
+    ]);
+    const gstBySale = new Map(invoices.map((invoice) => [String(invoice.transaction), invoice.gstPaise || 0]));
+    const originalsById = new Map(reversedOriginals.map((transaction) => [String(transaction._id), transaction]));
+    const days = new Map();
+    const getDay = (date) => {
+      const key = date.toISOString().slice(0, 10);
+      if (!days.has(key)) {
+        days.set(key, { date: key, invoiceCount: 0, salesPaise: 0, gstCollectedPaise: 0, paymentsReceivedPaise: 0 });
+      }
+      return days.get(key);
+    };
+
+    for (const transaction of transactions) {
+      const day = getDay(transaction.transactionDate);
+      if (transaction.type === "Cash Sale") {
+        day.invoiceCount += 1;
+        day.salesPaise += transaction.amountPaise;
+        day.gstCollectedPaise += gstBySale.get(String(transaction._id)) || 0;
+        day.paymentsReceivedPaise += transaction.amountPaidPaise || 0;
+      } else if (transaction.type === "Sales Return") {
+        day.salesPaise -= transaction.amountPaise;
+        day.gstCollectedPaise -= transaction.gstPaise || 0;
+        day.paymentsReceivedPaise -= transaction.amountPaidPaise || 0;
+      } else if (transaction.type === "Payment Received") {
+        day.paymentsReceivedPaise += transaction.amountPaise;
+      } else if (transaction.type === "Reversal") {
+        const original = originalsById.get(String(transaction.reversalOf));
+        if (original?.type === "Sales Return") {
+          day.paymentsReceivedPaise += original.amountPaidPaise || 0;
+        }
+      }
+    }
+
+    const rows = [...days.values()].sort((a, b) => b.date.localeCompare(a.date));
+    const total = rows.length;
+    return res.json({
+      success: true,
+      data: rows.slice((page - 1) * limit, page * limit),
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/activity", async (req, res, next) => {
+  try {
+    const page = Math.max(Number(req.query.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 100);
+    const filter = { shop: req.shopId, status: "Completed" };
+    if (req.query.types) {
+      const parsedTypes = z.array(z.enum([
+        "Credit Given",
+        "Payment Received",
+        "Cash Sale",
+        "Expense",
+        "Purchase",
+        "Supplier Payment",
+        "Sales Return",
+        "Purchase Return",
+        "Reversal",
+      ])).safeParse(String(req.query.types).split(","));
+      if (!parsedTypes.success || !parsedTypes.data.length) {
+        return res.status(400).json({ success: false, message: "Choose valid transaction types." });
+      }
+      filter.type = { $in: parsedTypes.data };
+    }
+    if (req.query.from || req.query.to) {
+      filter.transactionDate = {};
+      if (req.query.from) {
+        const from = new Date(req.query.from);
+        if (Number.isNaN(from.getTime())) return res.status(400).json({ success: false, message: "Invalid from date." });
+        filter.transactionDate.$gte = from;
+      }
+      if (req.query.to) {
+        const to = new Date(req.query.to);
+        if (Number.isNaN(to.getTime())) return res.status(400).json({ success: false, message: "Invalid to date." });
+        if (/^\d{4}-\d{2}-\d{2}$/.test(String(req.query.to))) to.setHours(23, 59, 59, 999);
+        filter.transactionDate.$lte = to;
+      }
+    }
+
+    const [transactions, total] = await Promise.all([
+      Transaction.find(filter)
+        .populate("customer supplier", "name")
+        .sort({ transactionDate: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      Transaction.countDocuments(filter),
+    ]);
+    const transactionIds = transactions.map((transaction) => transaction._id);
+    const [invoices, purchaseMovements, saleMovements, expenses] = await Promise.all([
+      Invoice.find({ shop: req.shopId, transaction: { $in: transactionIds } })
+        .select("transaction items subtotalPaise gstPaise totalPaise amountPaidPaise returnedPaise")
+        .populate("items.product", "name")
+        .lean(),
+      StockMovement.find({
+        shop: req.shopId,
+        transaction: { $in: transactionIds },
+        type: "Purchase",
+      }).select("transaction product productName quantity returnedQuantity unitCostPaise").populate("product", "name").lean(),
+      StockMovement.find({
+        shop: req.shopId,
+        transaction: { $in: transactionIds },
+        type: { $in: ["Sale", "Sales Return"] },
+      }).select("transaction type quantity unitCostPaise").lean(),
+      Expense.find({ shop: req.shopId, transaction: { $in: transactionIds } })
+        .select("transaction category")
+        .lean(),
+    ]);
+    const invoicesByTransaction = new Map(invoices.map((invoice) => [String(invoice.transaction), invoice]));
+    const purchaseItemsByTransaction = new Map();
+    for (const movement of purchaseMovements) {
+      const key = String(movement.transaction);
+      const items = purchaseItemsByTransaction.get(key) || [];
+      items.push({
+        productId: String(movement.product?._id || movement.product),
+        name: movement.productName || movement.product?.name || "Item",
+        quantity: movement.quantity,
+        returnableQuantity: movement.quantity - (movement.returnedQuantity || 0),
+        returnedQuantity: movement.returnedQuantity || 0,
+        unitPricePaise: movement.unitCostPaise || 0,
+        gstPercent: 0,
+        gstPaise: 0,
+        lineTotalPaise: movement.quantity * (movement.unitCostPaise || 0),
+      });
+      purchaseItemsByTransaction.set(key, items);
+    }
+    const cogsByTransaction = new Map();
+    for (const movement of saleMovements) {
+      const key = String(movement.transaction);
+      const costPaise = Math.abs(movement.quantity) * (movement.unitCostPaise || 0);
+      cogsByTransaction.set(key, (cogsByTransaction.get(key) || 0) +
+        (movement.type === "Sales Return" ? -costPaise : costPaise));
+    }
+    const expenseCategoryByTransaction = new Map(expenses.map((expense) => [
+      String(expense.transaction),
+      expense.category,
+    ]));
+
+    const data = transactions.map((transaction) => {
+      const key = String(transaction._id);
+      const invoice = invoicesByTransaction.get(key);
+      const purchaseItems = purchaseItemsByTransaction.get(key) || [];
+      let items = transaction.items || [];
+      if (transaction.type === "Cash Sale" && invoice) {
+        items = invoice.items.map((item, lineIndex) => ({
+          lineIndex,
+          productId: String(item.product?._id || item.product),
+          name: item.name || item.product?.name || "Item",
+          quantity: item.quantity,
+          unitPricePaise: item.unitPricePaise,
+          gstPercent: item.gstPercent || 0,
+          gstPaise: item.gstPaise || 0,
+          lineTotalPaise: item.lineTotalPaise,
+        }));
+      } else if (transaction.type === "Purchase" && purchaseItems.length) {
+        items = transaction.items?.length
+          ? transaction.items.map((item) => {
+            const movement = purchaseItems.find((entry) => entry.productId === String(item.product));
+            return {
+              productId: String(item.product),
+              name: item.name || movement?.name || "Item",
+              quantity: item.quantity,
+              returnableQuantity: movement?.returnableQuantity ?? item.quantity,
+              returnedQuantity: movement?.returnedQuantity || 0,
+              unitPricePaise: item.unitPricePaise || 0,
+              gstPercent: item.gstPercent || 0,
+              gstPaise: item.gstPaise || 0,
+              lineTotalPaise: item.lineTotalPaise || 0,
+            };
+          })
+          : purchaseItems;
+      }
+      return {
+        ...transaction,
+        supplierName: transaction.supplierName || transaction.supplier?.name || "",
+        expenseCategory: expenseCategoryByTransaction.get(key) || "",
+        cogsPaise: cogsByTransaction.get(key) || 0,
+        grossProfitPaise: transaction.type === "Cash Sale"
+          ? transaction.amountPaise - (invoice?.gstPaise || 0) - (cogsByTransaction.get(key) || 0)
+          : transaction.type === "Sales Return"
+            ? -transaction.amountPaise + (transaction.gstPaise || 0) - (cogsByTransaction.get(key) || 0)
+            : null,
+        items: items.map((item) => ({
+          ...item,
+          productId: String(item.productId || item.product || ""),
+          name: item.name || "Item",
+        })),
+        invoiceSummary: transaction.type === "Cash Sale" && invoice
+          ? {
+            subtotalPaise: invoice.subtotalPaise,
+            gstPaise: invoice.gstPaise || 0,
+            totalPaise: invoice.totalPaise,
+            amountPaidPaise: invoice.amountPaidPaise || 0,
+            balancePaise: Math.max(invoice.totalPaise - (invoice.returnedPaise || 0) - (invoice.amountPaidPaise || 0), 0),
+          }
+          : null,
+      };
+    });
+    return res.json({
+      success: true,
+      data,
       pagination: { page, limit, total, pages: Math.ceil(total / limit) },
     });
   } catch (error) {

@@ -1,11 +1,11 @@
-const MetricCard = ({ label, value, caption, tone = 'teal', icon: Icon }) => {
+const MetricCard = ({ label, value, caption, tone = 'teal', icon: Icon, onClick, selected = false }) => {
   const tones = {
     teal: 'bg-[#E9F5F3] text-[#159A8A]',
     navy: 'bg-slate-100 text-[#172B4D]',
   }
 
-  return (
-    <article className="rounded-xl border border-slate-200 bg-white p-5">
+  const content = (
+    <>
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-sm font-medium text-slate-500">{label}</p>
@@ -18,8 +18,13 @@ const MetricCard = ({ label, value, caption, tone = 'teal', icon: Icon }) => {
           </span>
         )}
       </div>
-    </article>
+    </>
   )
+
+  const className = `w-full rounded-xl border bg-white p-5 text-left ${selected ? 'border-[#159A8A] ring-2 ring-[#159A8A]/20' : 'border-slate-200'}`
+  return onClick
+    ? <button type="button" aria-pressed={selected} onClick={onClick} className={`${className} transition hover:border-[#159A8A] focus:outline-none focus:ring-2 focus:ring-[#159A8A]/30`}>{content}</button>
+    : <article className={className}>{content}</article>
 }
 
 export default MetricCard

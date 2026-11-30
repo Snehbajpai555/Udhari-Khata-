@@ -15,6 +15,88 @@ const detailTypes = {
 const money = (paise) => `₹ ${(paise / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 const dateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 
+function activityTypesFor(report, metric) {
+  if (['Daily sales', 'Monthly sales', 'Product performance'].includes(report)) {
+    if (metric === 'Sales' || metric === 'GST collected') return ['Cash Sale', 'Sales Return']
+    if (metric === 'Payments received') return ['Cash Sale', 'Sales Return', 'Payment Received', 'Reversal']
+  }
+  if (report === 'Income and expenses') {
+    if (metric === 'Sales' || metric === 'Gross profit') return ['Cash Sale', 'Sales Return']
+    if (metric === 'Expenses') return ['Expense']
+    if (metric === 'Purchases') return ['Purchase', 'Purchase Return']
+    if (metric === 'Paid to suppliers') return ['Purchase', 'Purchase Return', 'Supplier Payment']
+    if (metric === 'Cost of goods sold') return ['Cash Sale', 'Sales Return']
+  }
+  return []
+}
+
+const activityColumns = [
+  { label: 'Reference', render: (row) => row.reference },
+  { label: 'Date', render: (row) => row.transactionDate?.slice(0, 10) || '—' },
+  { label: 'Type', render: (row) => row.type },
+  { label: 'Party', render: (row) => row.customer?.name || row.supplierName || row.supplier?.name || '—' },
+  {
+    label: 'Items / details',
+    render: (row) => row.items?.length
+      ? row.items.map((item) => `${item.name || 'Item'} × ${item.quantity} @ ${money(item.unitPricePaise || 0)} · GST ${item.gstPercent || 0}% (${money(item.gstPaise || 0)})`).join('; ')
+      : [row.expenseCategory, row.description].filter(Boolean).join(' · ') || '—',
+  },
+  {
+    label: 'Taxable',
+    render: (row) => ['Cash Sale', 'Purchase', 'Sales Return', 'Purchase Return'].includes(row.type)
+      ? money(row.invoiceSummary?.subtotalPaise ?? Math.max(row.amountPaise - (row.gstPaise || 0), 0))
+      : '—',
+  },
+  {
+    label: 'GST',
+    render: (row) => ['Cash Sale', 'Purchase', 'Sales Return', 'Purchase Return'].includes(row.type)
+      ? money(row.invoiceSummary?.gstPaise ?? row.gstPaise ?? row.items?.reduce((sum, item) => sum + (item.gstPaise || 0), 0))
+      : '—',
+  },
+  { label: 'Cost of goods sold', render: (row) => row.cogsPaise == null ? '—' : money(Math.abs(row.cogsPaise)) },
+  { label: 'Gross profit impact', render: (row) => row.grossProfitPaise == null ? '—' : money(row.grossProfitPaise) },
+  { label: 'Amount', render: (row) => money(row.amountPaise) },
+  {
+    label: 'Paid / received',
+    render: (row) => money(row.type === 'Cash Sale'
+      ? row.invoiceSummary?.amountPaidPaise || 0
+      : ['Payment Received', 'Supplier Payment'].includes(row.type)
+        ? row.amountPaise
+        : row.amountPaidPaise || 0),
+  },
+  {
+    label: 'Balance',
+    render: (row) => row.type === 'Cash Sale'
+      ? money(row.invoiceSummary?.balancePaise || 0)
+      : row.type === 'Purchase'
+        ? money(Math.max(row.amountPaise - (row.amountPaidPaise || 0) - (row.returnedPaise || 0), 0))
+        : '—',
+  },
+  { label: 'Method', render: (row) => row.paymentMethod || '—' },
+]
+const activityColumnsByMetric = {
+  Sales: [activityColumns[0], activityColumns[1], activityColumns[2], activityColumns[3], activityColumns[4], activityColumns[9]],
+  'GST collected': [activityColumns[0], activityColumns[1], activityColumns[2], activityColumns[3], activityColumns[5], activityColumns[6]],
+  'Payments received': [activityColumns[0], activityColumns[1], activityColumns[2], activityColumns[3], activityColumns[10], activityColumns[12]],
+  Expenses: [activityColumns[0], activityColumns[1], activityColumns[4], activityColumns[9], activityColumns[12]],
+  Purchases: [activityColumns[0], activityColumns[1], activityColumns[2], activityColumns[3], activityColumns[4], activityColumns[5], activityColumns[6], activityColumns[9], activityColumns[10], activityColumns[11]],
+  'Paid to suppliers': [activityColumns[0], activityColumns[1], activityColumns[2], activityColumns[3], activityColumns[9], activityColumns[10], activityColumns[12]],
+  'Cost of goods sold': [activityColumns[0], activityColumns[1], activityColumns[2], activityColumns[3], activityColumns[4], activityColumns[7]],
+  'Gross profit': [activityColumns[0], activityColumns[1], activityColumns[2], activityColumns[3], activityColumns[5], activityColumns[7], activityColumns[8]],
+}
+const dailySalesColumns = [
+  { label: 'Date', render: (row) => row.date },
+  { label: 'Completed invoices', render: (row) => row.invoiceCount.toLocaleString('en-IN') },
+  { label: 'Sales incl. GST', render: (row) => money(row.salesPaise) },
+  { label: 'GST collected', render: (row) => money(row.gstCollectedPaise) },
+  { label: 'Payments received', render: (row) => money(row.paymentsReceivedPaise) },
+]
+const dailySalesColumnsByMetric = {
+  Sales: [dailySalesColumns[0], dailySalesColumns[1], dailySalesColumns[2]],
+  'GST collected': [dailySalesColumns[0], dailySalesColumns[3]],
+  'Payments received': [dailySalesColumns[0], dailySalesColumns[4]],
+}
+
 function rangeFor(report) {
   const today = new Date()
   const todayKey = dateKey(today)
@@ -53,13 +135,28 @@ export default function Reports() {
   const [from, setFrom] = useState(() => rangeFor(reportTypes[0])[0])
   const [to, setTo] = useState(() => rangeFor(reportTypes[0])[1])
   const [summary, setSummary] = useState(null)
+  const [selectedMetric, setSelectedMetric] = useState('')
   const [details, setDetails] = useState([])
   const [pagination, setPagination] = useState(null)
   const [page, setPage] = useState(1)
+  const [activityRows, setActivityRows] = useState([])
+  const [activityPagination, setActivityPagination] = useState(null)
+  const [activityPage, setActivityPage] = useState(1)
+  const [dailySales, setDailySales] = useState([])
+  const [dailySalesPagination, setDailySalesPagination] = useState(null)
+  const [dailySalesPage, setDailySalesPage] = useState(1)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   const hasDateRange = Boolean(detailTypes[report] !== 'customer-outstanding' && detailTypes[report] !== 'supplier-outstanding' && detailTypes[report] !== 'inventory-valuation')
+  const activityTypes = activityTypesFor(report, selectedMetric)
+  const activityTypesKey = activityTypes.join(',')
+  const hasDailyBreakdown = ['Daily sales', 'Monthly sales'].includes(report) &&
+    ['Sales', 'GST collected', 'Payments received'].includes(selectedMetric)
+  const shouldLoadReportDetails = Boolean(detailTypes[report]) && (
+    (report === 'Product performance' && selectedMetric === 'Sales') ||
+    selectedMetric === report
+  )
   const invalidDateRange = Boolean(from && to && from > to)
 
   useEffect(() => {
@@ -74,30 +171,62 @@ export default function Reports() {
     detailParams.set('page', String(page))
     if (detailType === 'product-performance' && from) detailParams.set('from', from)
     if (detailType === 'product-performance' && to) detailParams.set('to', to)
-    const detailRequest = detailType
+    const detailRequest = detailType && shouldLoadReportDetails
       ? apiGet(`/api/reports/details?${detailParams}`)
       : Promise.resolve(null)
+    const activityParams = new URLSearchParams({
+      page: String(activityPage),
+      limit: '20',
+      types: activityTypesKey,
+    })
+    if (from) activityParams.set('from', from)
+    if (to) activityParams.set('to', to)
+    const activityRequest = activityTypesKey
+      ? apiGet(`/api/reports/activity?${activityParams}`)
+      : Promise.resolve(null)
+    const dailyParams = new URLSearchParams({ page: String(dailySalesPage), limit: '100' })
+    if (from) dailyParams.set('from', from)
+    if (to) dailyParams.set('to', to)
+    const dailyRequest = hasDailyBreakdown
+      ? apiGet(`/api/reports/sales-by-day?${dailyParams}`)
+      : Promise.resolve(null)
 
-    Promise.all([apiGet(summaryUrl), detailRequest])
-      .then(([summaryResult, detailResult]) => {
+    Promise.all([apiGet(summaryUrl), detailRequest, activityRequest, dailyRequest])
+      .then(([summaryResult, detailResult, activityResult, dailyResult]) => {
         if (!active) return
         setSummary(summaryResult.data)
         setDetails(detailResult?.data || [])
         setPagination(detailResult?.pagination || null)
+        setActivityRows(activityResult?.data || [])
+        setActivityPagination(activityResult?.pagination || null)
+        setDailySales(dailyResult?.data || [])
+        setDailySalesPagination(dailyResult?.pagination || null)
       })
       .catch((requestError) => { if (active) setError(requestError.message) })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [from, hasDateRange, invalidDateRange, page, report, to])
+  }, [activityPage, activityTypesKey, dailySalesPage, from, hasDateRange, hasDailyBreakdown, invalidDateRange, page, report, selectedMetric, shouldLoadReportDetails, to])
 
   const selectReport = (nextReport) => {
     setLoading(true)
     setError('')
     setPage(1)
+    setActivityPage(1)
+    setDailySalesPage(1)
+    setSelectedMetric('')
     setReport(nextReport)
     const [nextFrom, nextTo] = rangeFor(nextReport)
     setFrom(nextFrom)
     setTo(nextTo)
+  }
+
+  const selectMetric = (metric) => {
+    setLoading(true)
+    setError('')
+    setSelectedMetric((current) => current === metric ? '' : metric)
+    setPage(1)
+    setActivityPage(1)
+    setDailySalesPage(1)
   }
 
   const metricRows = () => {
@@ -242,6 +371,36 @@ export default function Reports() {
     }
   }
   const config = tableConfig()
+  const activityConfig = activityTypesKey
+    ? {
+      title: `Transactions related to ${selectedMetric}`,
+      columns: activityColumnsByMetric[selectedMetric] || activityColumns,
+      emptyMessage: `No ${selectedMetric.toLowerCase()} transactions in the selected period.`,
+    }
+    : null
+  const dailySalesConfig = hasDailyBreakdown
+    ? {
+      title: report === 'Daily sales' ? `${selectedMetric} by day` : `${selectedMetric} by day this month`,
+      columns: dailySalesColumnsByMetric[selectedMetric],
+      emptyMessage: 'No completed sales or payments in the selected period.',
+    }
+    : null
+  const showReportDetailTable = (
+    (['Customer outstanding', 'Supplier outstanding', 'Inventory valuation'].includes(report) && selectedMetric === report) ||
+    (report === 'Product performance' && selectedMetric === 'Sales')
+  )
+  const lowStockConfig = report === 'Inventory valuation' && selectedMetric === 'Low-stock products'
+    ? {
+      title: 'Low-stock products',
+      columns: [
+        { label: 'Product', render: (row) => row.name },
+        { label: 'In stock', render: (row) => row.stock },
+        { label: 'Minimum stock', render: (row) => row.minimumStock },
+      ],
+      rows: summary?.lowStockProducts || [],
+      emptyMessage: 'No products are at or below their minimum stock.',
+    }
+    : null
 
   return (
     <AppLayout title="Reports" subtitle="Business reports and financial analysis">
@@ -254,15 +413,26 @@ export default function Reports() {
           </aside>
           <div className="space-y-4">
             {hasDateRange ? <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
-              <label className="text-xs font-bold text-slate-500">From date<input type="date" value={from} onChange={(event) => { setLoading(true); setError(''); setPage(1); setFrom(event.target.value) }} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700" /></label>
-              <label className="text-xs font-bold text-slate-500">To date<input type="date" value={to} onChange={(event) => { setLoading(true); setError(''); setPage(1); setTo(event.target.value) }} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700" /></label>
-              <button type="button" onClick={() => { setLoading(true); setError(''); setPage(1); setFrom(''); setTo('') }} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-600">All dates</button>
+              <label className="text-xs font-bold text-slate-500">From date<input type="date" value={from} onChange={(event) => { setLoading(true); setError(''); setPage(1); setActivityPage(1); setDailySalesPage(1); setFrom(event.target.value) }} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700" /></label>
+              <label className="text-xs font-bold text-slate-500">To date<input type="date" value={to} onChange={(event) => { setLoading(true); setError(''); setPage(1); setActivityPage(1); setDailySalesPage(1); setTo(event.target.value) }} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700" /></label>
+              <button type="button" onClick={() => { setLoading(true); setError(''); setPage(1); setActivityPage(1); setDailySalesPage(1); setFrom(''); setTo('') }} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-600">All dates</button>
             </div> : <p className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-500">Showing current balances and stock levels.</p>}
             {invalidDateRange ? <div role="alert" className="rounded-xl border border-red-200 bg-white p-8 text-center"><p className="font-semibold text-red-600">The start date must be on or before the end date.</p></div> : loading ? <div className="rounded-xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500">Loading report…</div> : error ? <div role="alert" className="rounded-xl border border-red-200 bg-white p-8 text-center"><p className="font-semibold text-red-600">{error}</p></div> : summary && <>
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-                {cards.map(([label, value, caption]) => <MetricCard key={label} label={label} value={value} caption={caption} />)}
+                {cards.map(([label, value, caption]) => <MetricCard
+                  key={label}
+                  label={label}
+                  value={value}
+                  caption={caption}
+                  onClick={() => selectMetric(label)}
+                  selected={selectedMetric === label}
+                />)}
               </div>
-              {config && <Table title={config.title} columns={config.columns} rows={details} emptyMessage={config.emptyMessage} pagination={pagination} onPageChange={(nextPage) => { setLoading(true); setPage(nextPage) }} />}
+              {!selectedMetric && <p className="text-sm text-slate-500">Select a report metric to view its matching details.</p>}
+              {dailySalesConfig && <Table title={dailySalesConfig.title} columns={dailySalesConfig.columns} rows={dailySales} emptyMessage={dailySalesConfig.emptyMessage} pagination={dailySalesPagination} onPageChange={(nextPage) => { setLoading(true); setDailySalesPage(nextPage) }} />}
+              {activityConfig && <Table title={activityConfig.title} columns={activityConfig.columns} rows={activityRows} emptyMessage={activityConfig.emptyMessage} pagination={activityPagination} onPageChange={(nextPage) => { setLoading(true); setActivityPage(nextPage) }} />}
+              {showReportDetailTable && config && <Table title={config.title} columns={config.columns} rows={details} emptyMessage={config.emptyMessage} pagination={pagination} onPageChange={(nextPage) => { setLoading(true); setPage(nextPage) }} />}
+              {lowStockConfig && <Table title={lowStockConfig.title} columns={lowStockConfig.columns} rows={lowStockConfig.rows} emptyMessage={lowStockConfig.emptyMessage} />}
             </>}
           </div>
         </section>

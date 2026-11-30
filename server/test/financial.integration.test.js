@@ -344,6 +344,13 @@ test("reversals, idempotency, tenant scoping, references, and staff permissions"
       ["Product One", 2],
       ["Product One", 1],
     ]);
+    assert.deepEqual([
+      saleRow.invoiceSummary.subtotalPaise,
+      saleRow.invoiceSummary.gstPaise,
+      saleRow.invoiceSummary.totalPaise,
+      saleRow.invoiceSummary.amountPaidPaise,
+      saleRow.invoiceSummary.balancePaise,
+    ], [50101, 6405, 56506, 10000, 46506]);
 
     const report = await request("/api/reports/summary", tokenA);
     assert.equal(report.status, 200);
@@ -351,6 +358,32 @@ test("reversals, idempotency, tenant scoping, references, and staff permissions"
     assert.equal(report.body.data.salesCount, 1);
     assert.equal(report.body.data.gstCollectedPaise, 6405);
     assert.equal(report.body.data.grossProfitPaise, 10101);
+    const saleDate = sale.body.data.transactionDate.slice(0, 10);
+    const salesByDay = await request(`/api/reports/sales-by-day?from=${saleDate}&to=${saleDate}`, tokenA);
+    assert.equal(salesByDay.status, 200);
+    assert.deepEqual(salesByDay.body.data.map((item) => [
+      item.date,
+      item.invoiceCount,
+      item.salesPaise,
+      item.gstCollectedPaise,
+    ]), [[saleDate, 1, 56506, 6405]]);
+    const reportActivity = await request(`/api/reports/activity?from=${saleDate}&to=${saleDate}`, tokenA);
+    assert.equal(reportActivity.status, 200);
+    const detailedSale = reportActivity.body.data.find((item) => item._id === sale.body.data._id);
+    assert.deepEqual([
+      detailedSale.invoiceSummary.subtotalPaise,
+      detailedSale.invoiceSummary.gstPaise,
+      detailedSale.invoiceSummary.totalPaise,
+      detailedSale.invoiceSummary.amountPaidPaise,
+      detailedSale.invoiceSummary.balancePaise,
+    ], [50101, 6405, 56506, 10000, 46506]);
+    const filteredActivity = await request(`/api/reports/activity?from=${saleDate}&to=${saleDate}&types=Cash%20Sale`, tokenA);
+    assert.equal(filteredActivity.status, 200);
+    assert.deepEqual(filteredActivity.body.data.map((item) => item.type), ["Cash Sale"]);
+    assert.equal(filteredActivity.body.data[0].cogsPaise, 40000);
+    assert.equal(filteredActivity.body.data[0].grossProfitPaise, 10101);
+    assert.equal((await request(`/api/reports/activity?types=Not%20A%20Type`, tokenA)).status, 400);
+    assert.equal((await request("/api/reports/sales-by-day?from=invalid", tokenA)).status, 400);
     const productPerformance = await request("/api/reports/details?type=product-performance", tokenA);
     assert.equal(productPerformance.status, 200);
     assert.deepEqual(productPerformance.body.data.map((item) => [

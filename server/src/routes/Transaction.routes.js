@@ -54,8 +54,17 @@ router.get("/", async (req, res, next) => {
     if (req.query.status) query.status = req.query.status;
     if (req.query.from || req.query.to) {
       query.transactionDate = {};
-      if (req.query.from) query.transactionDate.$gte = new Date(req.query.from);
-      if (req.query.to) query.transactionDate.$lte = new Date(req.query.to);
+      if (req.query.from) {
+        const from = new Date(req.query.from);
+        if (Number.isNaN(from.getTime())) return res.status(400).json({ success: false, message: "Invalid from date." });
+        query.transactionDate.$gte = from;
+      }
+      if (req.query.to) {
+        const to = new Date(req.query.to);
+        if (Number.isNaN(to.getTime())) return res.status(400).json({ success: false, message: "Invalid to date." });
+        if (/^\d{4}-\d{2}-\d{2}$/.test(String(req.query.to))) to.setHours(23, 59, 59, 999);
+        query.transactionDate.$lte = to;
+      }
     }
     const [items, total] = await Promise.all([
       Transaction.find(query).populate("customer supplier").sort({ transactionDate: -1 }).skip((page - 1) * limit).limit(limit).lean(),
@@ -67,7 +76,7 @@ router.get("/", async (req, res, next) => {
     ];
     const [invoices, purchaseMovements, returnTransactions, payments] = await Promise.all([
       Invoice.find({ shop: req.shopId, transaction: { $in: detailTransactionIds } })
-        .select("transaction items")
+        .select("transaction items subtotalPaise gstPaise totalPaise amountPaidPaise returnedPaise")
         .populate("items.product", "name")
         .lean(),
       StockMovement.find({
@@ -103,6 +112,10 @@ router.get("/", async (req, res, next) => {
         lineTotalPaise: item.lineTotalPaise,
         returnedPaise: item.returnedPaise || 0,
       })),
+    ]));
+    const invoicesByTransaction = new Map(invoices.map((invoice) => [
+      String(invoice.transaction),
+      invoice,
     ]));
     const returnItemsByTransaction = new Map(returnTransactions.map((transaction) => [
       String(transaction._id),
@@ -151,9 +164,19 @@ router.get("/", async (req, res, next) => {
           };
         })
         : null;
+      const invoice = invoicesByTransaction.get(detailTransactionId);
       return {
         ...item,
         supplierName: item.supplierName || item.supplier?.name || "",
+        invoiceSummary: item.type === "Cash Sale" && invoice
+          ? {
+            subtotalPaise: invoice.subtotalPaise,
+            gstPaise: invoice.gstPaise || 0,
+            totalPaise: invoice.totalPaise,
+            amountPaidPaise: invoice.amountPaidPaise || 0,
+            balancePaise: Math.max(invoice.totalPaise - (invoice.returnedPaise || 0) - (invoice.amountPaidPaise || 0), 0),
+          }
+          : null,
         allocations: allocationsByTransaction.get(String(item._id)) || [],
         items: returnItemsByTransaction.get(detailTransactionId)?.length
           ? returnItemsByTransaction.get(detailTransactionId)
