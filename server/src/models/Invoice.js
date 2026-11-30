@@ -9,6 +9,9 @@ const invoiceItemSchema = new mongoose.Schema({
   taxablePaise: { type: Number, min: 0, default: 0 },
   gstPaise: { type: Number, min: 0, default: 0 },
   lineTotalPaise: { type: Number, required: true, min: 0 },
+  returnedQuantity: { type: Number, min: 0, default: 0 },
+  returnedPaise: { type: Number, min: 0, default: 0 },
+  returnedGstPaise: { type: Number, min: 0, default: 0 },
 }, { _id: false });
 
 const invoiceSchema = new mongoose.Schema({
@@ -23,7 +26,9 @@ const invoiceSchema = new mongoose.Schema({
   gstPaise: { type: Number, min: 0, default: 0 },
   totalPaise: { type: Number, required: true, min: 0 },
   amountPaidPaise: { type: Number, default: 0, min: 0 },
-  status: { type: String, enum: ["Paid", "Partial", "Unpaid", "Reversed"], default: "Unpaid" },
+  returnedPaise: { type: Number, default: 0, min: 0 },
+  returnedGstPaise: { type: Number, default: 0, min: 0 },
+  status: { type: String, enum: ["Paid", "Partial", "Unpaid", "Returned", "Partially Returned", "Reversed"], default: "Unpaid" },
   paymentMethod: { type: String, enum: ["Cash", "UPI", "Bank", "Cheque", "Credit"], default: "Cash" },
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
 }, { timestamps: true });

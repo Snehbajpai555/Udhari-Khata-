@@ -11,6 +11,15 @@ router.get("/", async (req, res, next) => {
     const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 100);
     const query = { shop: req.shopId };
     if (req.query.status) query.status = req.query.status;
+    if (req.query.customerId) {
+      if (!/^[a-f\d]{24}$/i.test(String(req.query.customerId))) {
+        return res.status(400).json({ success: false, message: "Invalid customer ID." });
+      }
+      query.customer = req.query.customerId;
+    }
+    if (req.query.outstanding === "true") {
+      query.status = { $in: ["Partial", "Unpaid", "Partially Returned"] };
+    }
     const [data, total] = await Promise.all([
       Invoice.find(query)
         .populate("customer", "name phone")

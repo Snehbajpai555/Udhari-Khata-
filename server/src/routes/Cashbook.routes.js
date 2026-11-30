@@ -21,6 +21,7 @@ router.get("/", async (req, res, next) => {
     const transactions = await Transaction.find(filter)
       .populate("customer", "name")
       .populate("supplier", "name")
+      .populate("reversalOf", "type amountPaise amountPaidPaise")
       .sort({ transactionDate: -1 })
       .limit(500)
       .lean();
@@ -37,9 +38,28 @@ router.get("/", async (req, res, next) => {
       } else if (transaction.type === "Purchase") {
         direction = "Paid";
         amountPaise = transaction.amountPaidPaise || 0;
+      } else if (transaction.type === "Sales Return") {
+        direction = "Paid";
+        amountPaise = transaction.amountPaidPaise || 0;
+      } else if (transaction.type === "Purchase Return") {
+        direction = "Received";
+        amountPaise = transaction.amountPaidPaise || 0;
       } else if (transaction.type === "Supplier Payment" || transaction.type === "Expense") {
         direction = "Paid";
         amountPaise = transaction.amountPaise;
+      } else if (transaction.type === "Reversal" && transaction.reversalOf) {
+        const reversed = transaction.reversalOf;
+        if (["Cash Sale", "Payment Received", "Sales Return"].includes(reversed.type)) {
+          direction = "Paid";
+          amountPaise = reversed.type === "Cash Sale" ? reversed.amountPaidPaise || 0 : reversed.amountPaise;
+          if (reversed.type === "Sales Return") amountPaise = reversed.amountPaidPaise || 0;
+        } else if (reversed.type === "Purchase Return") {
+          direction = "Paid";
+          amountPaise = reversed.amountPaidPaise || 0;
+        } else if (["Purchase", "Supplier Payment", "Expense"].includes(reversed.type)) {
+          direction = "Received";
+          amountPaise = reversed.type === "Purchase" ? reversed.amountPaidPaise || 0 : reversed.amountPaise;
+        }
       }
       if (!direction || amountPaise <= 0) return [];
       return [{

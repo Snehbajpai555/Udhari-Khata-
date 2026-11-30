@@ -388,6 +388,71 @@ test("reversals, idempotency, tenant scoping, references, and staff permissions"
     assert.deepEqual((await request("/api/reports/details?type=product-performance", tokenA)).body.data, []);
   });
 
+  await t.test("allocates customer receipts to invoices and reverses allocations safely", async () => {
+    const firstSale = await request("/api/transactions/sale", tokenA, {
+      customerId: String(customerA._id),
+      amountPaidPaise: 0,
+      paymentMethod: "Credit",
+      items: [{ productId: String(productA._id), quantity: 1, unitPricePaise: 10000 }],
+    });
+    const secondSale = await request("/api/transactions/sale", tokenA, {
+      customerId: String(customerA._id),
+      amountPaidPaise: 0,
+      paymentMethod: "Credit",
+      items: [{ productId: String(productA._id), quantity: 1, unitPricePaise: 20000 }],
+    });
+    const firstInvoice = await Invoice.findOne({ shop: shopA._id, transaction: firstSale.body.data._id });
+    const secondInvoice = await Invoice.findOne({ shop: shopA._id, transaction: secondSale.body.data._id });
+    const openInvoices = await request(`/api/invoices?customerId=${customerA._id}&outstanding=true`, tokenA);
+    assert.deepEqual(new Set(openInvoices.body.data.map((invoice) => String(invoice._id))), new Set([
+      String(firstInvoice._id),
+      String(secondInvoice._id),
+    ]));
+
+    const excessiveAllocation = await request("/api/transactions/payment", tokenA, {
+      customerId: String(customerA._id),
+      amountPaise: 5000,
+      allocations: [{ invoiceId: String(firstInvoice._id), amountPaise: 6000 }],
+    });
+    assert.equal(excessiveAllocation.status, 422);
+
+    const targetedPayment = await request("/api/transactions/payment", tokenA, {
+      customerId: String(customerA._id),
+      amountPaise: 15000,
+      paymentMethod: "UPI",
+      allocations: [
+        { invoiceId: String(firstInvoice._id), amountPaise: 3000 },
+        { invoiceId: String(secondInvoice._id), amountPaise: 12000 },
+      ],
+    });
+    assert.equal(targetedPayment.status, 201);
+    const storedPayment = await Payment.findOne({ shop: shopA._id, transaction: targetedPayment.body.data._id });
+    assert.equal(storedPayment.allocations.length, 2);
+    assert.equal((await Invoice.findById(firstInvoice._id)).amountPaidPaise, 3000);
+    assert.equal((await Invoice.findById(secondInvoice._id)).amountPaidPaise, 12000);
+    const targetedReversal = await request(`/api/transactions/${targetedPayment.body.data._id}/reverse`, tokenA, {});
+    assert.equal(targetedReversal.status, 201);
+    assert.equal((await Invoice.findById(firstInvoice._id)).amountPaidPaise, 0);
+    assert.equal((await Invoice.findById(secondInvoice._id)).amountPaidPaise, 0);
+
+    const oldestFirstPayment = await request("/api/transactions/payment", tokenA, {
+      customerId: String(customerA._id),
+      amountPaise: 15000,
+      paymentMethod: "Cash",
+    });
+    assert.equal(oldestFirstPayment.status, 201);
+    const automaticAllocation = await Payment.findOne({ shop: shopA._id, transaction: oldestFirstPayment.body.data._id });
+    assert.deepEqual(automaticAllocation.allocations.map((allocation) => allocation.amountPaise), [10000, 5000]);
+    assert.equal((await Invoice.findById(firstInvoice._id)).status, "Paid");
+    assert.equal((await Invoice.findById(secondInvoice._id)).status, "Partial");
+    assert.equal((await request(`/api/transactions/${oldestFirstPayment.body.data._id}/reverse`, tokenA, {})).status, 201);
+    assert.equal((await Invoice.findById(firstInvoice._id)).status, "Unpaid");
+    assert.equal((await Invoice.findById(secondInvoice._id)).status, "Unpaid");
+    assert.equal((await request(`/api/transactions/${secondSale.body.data._id}/reverse`, tokenA, {})).status, 201);
+    assert.equal((await request(`/api/transactions/${firstSale.body.data._id}/reverse`, tokenA, {})).status, 201);
+    assert.equal((await Customer.findById(customerA._id)).outstandingPaise, 0);
+  });
+
   await t.test("records supplier payments in the transaction ledger and restores them on reversal", async () => {
     const payment = await request("/api/transactions/supplier-payment", tokenA, {
       supplierId: String(supplierA._id),
@@ -539,5 +604,121 @@ test("reversals, idempotency, tenant scoping, references, and staff permissions"
       address: "",
     }, "PATCH")).status, 400);
     assert.equal((await Shop.findById(shopA._id)).name, "One Updated Shop");
+  });
+
+  await t.test("records partial sales and purchase returns with refunds and snapshots", async () => {
+    const sale = await request("/api/transactions/sale", tokenA, {
+      customerId: String(customerA._id),
+      amountPaidPaise: 4000,
+      paymentMethod: "Cash",
+      items: [{ productId: String(productA._id), quantity: 2, unitPricePaise: 20000, gstPercent: 10 }],
+    });
+    assert.equal(sale.status, 201);
+    const invoice = await Invoice.findOne({ shop: shopA._id, transaction: sale.body.data._id });
+    assert.equal(invoice.totalPaise, 44000);
+    assert.equal((await Product.findById(productA._id)).stock, 3);
+    assert.equal((await request(`/api/transactions/${sale.body.data._id}/return`, staffToken, {
+      items: [{ lineIndex: 0, quantity: 1 }],
+    })).status, 403);
+
+    const firstReturn = await request(`/api/transactions/${sale.body.data._id}/return`, tokenA, {
+      items: [{ lineIndex: 0, quantity: 1 }],
+      paymentMethod: "UPI",
+    });
+    assert.equal(firstReturn.status, 201);
+    assert.equal(firstReturn.body.data.type, "Sales Return");
+    assert.equal(firstReturn.body.data.amountPaise, 22000);
+    assert.equal(firstReturn.body.data.balanceAdjustmentPaise, 22000);
+    assert.equal(firstReturn.body.data.amountPaidPaise, 0);
+    assert.equal((await Customer.findById(customerA._id)).outstandingPaise, 18000);
+    assert.equal((await Product.findById(productA._id)).stock, 4);
+
+    const secondReturn = await request(`/api/transactions/${sale.body.data._id}/return`, tokenA, {
+      items: [{ lineIndex: 0, quantity: 1 }],
+      paymentMethod: "UPI",
+    });
+    assert.equal(secondReturn.body.data.amountPaise, 22000);
+    assert.equal(secondReturn.body.data.balanceAdjustmentPaise, 18000);
+    assert.equal(secondReturn.body.data.amountPaidPaise, 4000);
+    assert.equal((await Customer.findById(customerA._id)).outstandingPaise, 0);
+    const returnedInvoice = await Invoice.findById(invoice._id);
+    assert.equal(returnedInvoice.returnedPaise, 44000);
+    assert.equal(returnedInvoice.returnedGstPaise, 4000);
+    assert.equal(returnedInvoice.amountPaidPaise, 0);
+    assert.equal(returnedInvoice.status, "Returned");
+    assert.equal((await Product.findById(productA._id)).stock, 5);
+    assert.equal((await request(`/api/transactions/${sale.body.data._id}/return`, tokenA, {
+      items: [{ lineIndex: 0, quantity: 1 }],
+    })).status, 422);
+    assert.equal((await request(`/api/transactions/${sale.body.data._id}/reverse`, tokenA, {})).status, 422);
+
+    const salesSummary = await request("/api/reports/summary", tokenA);
+    assert.equal(salesSummary.body.data.salesPaise, 0);
+    assert.equal(salesSummary.body.data.gstCollectedPaise, 0);
+    const customerRefund = await request("/api/cashbook", tokenA);
+    assert.equal(customerRefund.body.data.find((entry) => entry.id === secondReturn.body.data._id).amountPaise, 4000);
+
+    assert.equal((await request(`/api/transactions/${secondReturn.body.data._id}/reverse`, tokenA, {})).status, 201);
+    assert.equal((await Invoice.findById(invoice._id)).returnedPaise, 22000);
+    assert.equal((await Product.findById(productA._id)).stock, 4);
+    assert.equal((await Customer.findById(customerA._id)).outstandingPaise, 18000);
+    const partiallyReturnedSummary = await request("/api/reports/summary", tokenA);
+    assert.equal(partiallyReturnedSummary.body.data.salesPaise, 22000);
+    assert.equal(partiallyReturnedSummary.body.data.gstCollectedPaise, 2000);
+    assert.equal(partiallyReturnedSummary.body.data.receivedPaise, 8000);
+    assert.equal((await request(`/api/transactions/${firstReturn.body.data._id}/reverse`, tokenA, {})).status, 201);
+    assert.equal((await Invoice.findById(invoice._id)).returnedPaise, 0);
+    assert.equal((await Product.findById(productA._id)).stock, 3);
+    assert.equal((await Customer.findById(customerA._id)).outstandingPaise, 40000);
+    assert.equal((await request(`/api/transactions/${sale.body.data._id}/reverse`, tokenA, {})).status, 201);
+    assert.equal((await Product.findById(productA._id)).stock, 5);
+    assert.equal((await Customer.findById(customerA._id)).outstandingPaise, 0);
+
+    const returnSupplier = await Supplier.create({
+      shop: shopA._id,
+      name: "Return Supplier",
+      outstandingPaise: 0,
+    });
+    const purchase = await request("/api/transactions/purchase", tokenA, {
+      supplierId: String(returnSupplier._id),
+      amountPaidPaise: 22000,
+      paymentMethod: "Cash",
+      items: [{ productId: String(productA._id), quantity: 2 }],
+    });
+    assert.equal(purchase.status, 201);
+    await Product.updateOne({ _id: productA._id }, { $set: { name: "Renamed after purchase", purchasePricePaise: 99000 } });
+    await Supplier.updateOne({ _id: returnSupplier._id }, { $set: { name: "Renamed supplier" } });
+    const purchaseList = await request("/api/transactions", tokenA);
+    const purchaseRow = purchaseList.body.data.find((item) => item._id === purchase.body.data._id);
+    assert.equal(purchaseRow.supplierName, "Return Supplier");
+    assert.deepEqual(purchaseRow.items.map((item) => [
+      item.name,
+      item.unitPricePaise,
+      item.returnableQuantity,
+    ]), [["Product One Updated", 11000, 2]]);
+
+    const purchaseReturn = await request(`/api/transactions/${purchase.body.data._id}/return`, tokenA, {
+      items: [{ productId: String(productA._id), quantity: 1 }],
+      paymentMethod: "Bank",
+    });
+    assert.equal(purchaseReturn.status, 201);
+    assert.equal(purchaseReturn.body.data.type, "Purchase Return");
+    assert.equal(purchaseReturn.body.data.amountPaise, 11000);
+    assert.equal(purchaseReturn.body.data.amountPaidPaise, 11000);
+    assert.equal((await Supplier.findById(returnSupplier._id)).outstandingPaise, 0);
+    assert.equal((await Product.findById(productA._id)).stock, 6);
+    const purchaseReturnSummary = await request("/api/reports/summary", tokenA);
+    assert.equal(purchaseReturnSummary.body.data.purchasesPaise, 11000);
+    assert.equal(purchaseReturnSummary.body.data.paidToSuppliersPaise, 11000);
+    const supplierRefund = await request("/api/cashbook", tokenA);
+    assert.equal(supplierRefund.body.data.find((entry) => entry.id === purchaseReturn.body.data._id).type, "Received");
+
+    assert.equal((await request(`/api/transactions/${purchaseReturn.body.data._id}/reverse`, tokenA, {})).status, 201);
+    assert.equal((await Product.findById(productA._id)).stock, 7);
+    const reversedPurchaseReturnSummary = await request("/api/reports/summary", tokenA);
+    assert.equal(reversedPurchaseReturnSummary.body.data.purchasesPaise, 22000);
+    assert.equal(reversedPurchaseReturnSummary.body.data.paidToSuppliersPaise, 22000);
+    assert.equal((await request(`/api/transactions/${purchase.body.data._id}/reverse`, tokenA, {})).status, 201);
+    assert.equal((await Product.findById(productA._id)).stock, 5);
   });
 });

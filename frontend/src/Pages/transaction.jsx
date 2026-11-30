@@ -8,17 +8,18 @@ import Toast from '../Components/Toast'
 import { apiGet, apiPatch, apiPost } from '../api/client'
 import BillingPanel from './Billing'
 
-const types = ['All', 'Credit Given', 'Payment Received', 'Cash Sale', 'Purchase', 'Expense', 'Supplier Payment', 'Reversal']
+const types = ['All', 'Credit Given', 'Payment Received', 'Cash Sale', 'Purchase', 'Sales Return', 'Purchase Return', 'Expense', 'Supplier Payment', 'Reversal']
 const money = (paise) => `₹ ${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-const getBalance = (row) => Math.max(row.amountPaise - (row.amountPaidPaise || 0), 0)
-const getStatus = (row) => row.status === 'Reversed' ? 'Reversed' : getBalance(row) === 0 ? 'Paid' : (row.amountPaidPaise || 0) > 0 ? 'Partial' : 'Unpaid'
+const isReturn = (row) => row.type === 'Sales Return' || row.type === 'Purchase Return'
+const getBalance = (row) => isReturn(row) ? 0 : Math.max(row.amountPaise - (row.amountPaidPaise || 0) - (row.returnedPaise || 0), 0)
+const getStatus = (row) => row.status === 'Reversed' ? 'Reversed' : isReturn(row) ? 'Returned' : (row.returnedPaise || 0) > 0 ? (row.returnedPaise >= row.amountPaise ? 'Returned' : 'Partially returned') : getBalance(row) === 0 ? 'Paid' : (row.amountPaidPaise || 0) > 0 ? 'Partial' : 'Unpaid'
 
 const toView = (row) => ({
   ...row,
   id: row._id,
   reference: row.reference,
   date: row.transactionDate?.slice(0, 10) || '',
-  party: row.customer?.name || row.supplier?.name || 'Walk-in',
+  party: row.customer?.name || row.supplierName || row.supplier?.name || 'Walk-in',
   amountPaise: row.amountPaise,
   amountPaidPaise: row.amountPaidPaise || 0,
   items: row.items || [],
@@ -35,6 +36,10 @@ export default function Transaction() {
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const [editing, setEditing] = useState(null)
+  const [returning, setReturning] = useState(null)
+  const [returnQuantities, setReturnQuantities] = useState({})
+  const [returnPaymentMethod, setReturnPaymentMethod] = useState('Cash')
+  const [savingReturn, setSavingReturn] = useState(false)
   const [savingEdit, setSavingEdit] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -105,9 +110,42 @@ export default function Transaction() {
     }
   }
 
+  const submitReturn = async (event) => {
+    event.preventDefault()
+    const items = returning.items.flatMap((item) => {
+      const quantity = Number(returnQuantities[String(item.lineIndex ?? item.productId)] || 0)
+      if (!Number.isInteger(quantity) || quantity <= 0) return []
+      return [{
+        ...(returning.type === 'Cash Sale'
+          ? { lineIndex: item.lineIndex }
+          : { productId: item.productId }),
+        quantity,
+      }]
+    })
+    if (!items.length) {
+      setToast('Enter a return quantity for at least one item.')
+      return
+    }
+    setSavingReturn(true)
+    try {
+      await apiPost(`/api/transactions/${returning.id}/return`, {
+        items,
+        paymentMethod: returnPaymentMethod,
+      }, { headers: { 'Idempotency-Key': crypto.randomUUID() } })
+      setReturning(null)
+      setReturnQuantities({})
+      setToast('Return recorded; stock and balances were updated.')
+      await loadData()
+    } catch (error) {
+      setToast(error.message)
+    } finally {
+      setSavingReturn(false)
+    }
+  }
+
   const exportCsv = () => {
-    const headings = ['Reference', 'Date', 'Type', 'Party', 'Items', 'Description', 'Amount paise', 'Paid paise', 'Balance paise', 'Status']
-    const data = filtered.map((row) => [row.reference, row.date, row.type, row.party, row.items.map((item) => `${item.name} x ${item.quantity}`).join('; '), row.description, row.amountPaise, row.amountPaidPaise, getBalance(row), getStatus(row)])
+    const headings = ['Reference', 'Date', 'Type', 'Party', 'Items', 'Invoice allocations', 'Description', 'Amount paise', 'Paid paise', 'Balance paise', 'Status']
+    const data = filtered.map((row) => [row.reference, row.date, row.type, row.party, row.items.map((item) => `${item.name} x ${item.quantity}`).join('; '), (row.allocations || []).map((allocation) => `${allocation.reference}: ${money(allocation.amountPaise)}`).join('; '), row.description, row.amountPaise, row.amountPaidPaise, getBalance(row), getStatus(row)])
     const csv = [headings, ...data].map((line) => line.map((value) => `"${String(value ?? '').replaceAll('"', '""')}"`).join(',')).join('\r\n')
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
     const link = document.createElement('a')
@@ -177,16 +215,16 @@ export default function Transaction() {
                 <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-5 py-3">Reference</th><th className="px-4 py-3">Party</th><th className="px-4 py-3">Items</th><th className="px-4 py-3">Type</th><th className="px-4 py-3">Date</th><th className="px-4 py-3">Amount</th><th className="px-4 py-3">Paid</th><th className="px-4 py-3">Balance</th><th className="px-4 py-3">Status</th><th className="px-5 py-3 text-right">Actions</th></tr></thead>
                 <tbody className="divide-y divide-slate-100">{filtered.map((row) => (
                   <tr key={row.id} className="hover:bg-slate-50">
-                    <td className="px-5 py-4"><p className="font-bold text-[#172B4D]">{row.reference}</p><p className="mt-0.5 max-w-44 truncate text-xs text-slate-400">{row.description}</p></td>
+                    <td className="px-5 py-4"><p className="font-bold text-[#172B4D]">{row.reference}</p><p className="mt-0.5 max-w-44 truncate text-xs text-slate-400">{row.description}</p>{row.allocations?.length > 0 && <p className="mt-1 text-[11px] text-teal-700">Applied to {row.allocations.map((allocation) => allocation.reference).join(', ')}</p>}</td>
                     <td className="px-4 py-4 font-semibold text-slate-700">{row.party}</td>
-                    <td className="px-4 py-4 text-slate-600">{row.items.length ? <div className="max-w-56 space-y-1">{row.items.map((item, index) => <p key={`${item.name}-${index}`} className="truncate" title={`${item.name} x ${item.quantity}`}>{item.name} <span className="text-slate-400">× {item.quantity}</span></p>)}</div> : '—'}</td>
+                    <td className="px-4 py-4 text-slate-600">{row.items.length ? <div className="max-w-56 space-y-1">{row.items.map((item, index) => <p key={`${item.name}-${index}`} className="truncate" title={`${item.name} x ${item.quantity} @ ${money(item.unitPricePaise || 0)}`}>{item.name} <span className="text-slate-400">× {item.quantity} @ {money(item.unitPricePaise || 0)}</span></p>)}</div> : '—'}</td>
                     <td className="px-4 py-4"><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">{row.type}</span></td>
                     <td className="px-4 py-4 text-slate-600">{row.date}</td>
                     <td className="px-4 py-4 font-bold text-slate-800">{money(row.amountPaise)}</td>
                     <td className="px-4 py-4 text-green-700">{money(row.amountPaidPaise)}</td>
                     <td className="px-4 py-4 font-bold text-red-600">{money(getBalance(row))}</td>
                     <td className="px-4 py-4"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${getStatus(row) === 'Paid' ? 'bg-green-50 text-green-700' : getStatus(row) === 'Reversed' ? 'bg-slate-100 text-slate-500' : 'bg-red-50 text-red-600'}`}>{getStatus(row)}</span></td>
-                    <td className="px-5 py-4"><div className="flex justify-end gap-1">{row.status !== 'Reversed' && <><button type="button" onClick={() => setEditing({ ...row })} className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100" aria-label={`Edit transaction ${row.reference}`}><Pencil size={14} /> Edit</button><button type="button" onClick={() => reverse(row)} className="rounded-lg p-2 text-slate-500 hover:bg-red-50 hover:text-red-600" aria-label={`Reverse ${row.reference}`}><RotateCcw size={16} /></button></>}</div></td>
+                    <td className="px-5 py-4"><div className="flex justify-end gap-1">{row.status !== 'Reversed' && <>{['Cash Sale', 'Purchase'].includes(row.type) && row.items.some((item) => item.returnableQuantity > 0) && <button type="button" onClick={() => { setReturning(row); setReturnQuantities({}); setReturnPaymentMethod('Cash') }} className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-xs font-bold text-amber-700 hover:bg-amber-50" aria-label={`Return items from ${row.reference}`}>Return</button>}<button type="button" onClick={() => setEditing({ ...row })} className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100" aria-label={`Edit transaction ${row.reference}`}><Pencil size={14} /> Edit</button><button type="button" onClick={() => reverse(row)} className="rounded-lg p-2 text-slate-500 hover:bg-red-50 hover:text-red-600" aria-label={`Reverse ${row.reference}`}><RotateCcw size={16} /></button></>}</div></td>
                   </tr>
                 ))}</tbody>
               </table>
@@ -204,6 +242,19 @@ export default function Transaction() {
           <label className="block text-sm font-semibold text-slate-700">Description<input maxLength="300" value={editing.description || ''} onChange={(event) => setEditing({ ...editing, description: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
         </div>
         <div className="mt-6 flex justify-end gap-2"><button type="button" onClick={() => setEditing(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold text-slate-700">Cancel</button><button type="submit" disabled={savingEdit} className="rounded-lg bg-[#172B4D] px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{savingEdit ? 'Saving…' : 'Save details'}</button></div>
+      </form></div>}
+      {returning && <div className="fixed inset-0 z-[86] flex items-center justify-center overflow-y-auto bg-slate-950/40 p-4"><form onSubmit={submitReturn} className="my-auto w-full max-w-xl rounded-xl bg-white p-6 shadow-xl">
+        <div className="flex items-start justify-between"><div><p className="text-xs font-bold uppercase tracking-wide text-slate-400">{returning.type === 'Cash Sale' ? 'Customer return' : 'Supplier return'}</p><h2 className="mt-1 text-lg font-bold text-[#172B4D]">Return items from {returning.reference}</h2></div><button type="button" onClick={() => setReturning(null)} className="rounded-lg p-2 text-slate-400" aria-label="Close return form"><X size={18} /></button></div>
+        <p className="mt-3 rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-800">Returned amounts reduce the related outstanding balance first. Any remainder is paid to the customer or reimbursed by the supplier using the selected payment method.</p>
+        <div className="mt-4 max-h-80 space-y-2 overflow-y-auto">{returning.items.map((item, index) => {
+          const itemKey = String(item.lineIndex ?? item.productId)
+          return <label key={`${itemKey}-${index}`} className="grid grid-cols-[1fr_112px] items-center gap-3 rounded-lg border border-slate-200 p-3 text-sm">
+            <span className="text-slate-600"><strong className="block text-slate-800">{item.name}</strong>{money(item.unitPricePaise || 0)} each · {item.returnableQuantity} available to return</span>
+            <input type="number" min="0" max={item.returnableQuantity} step="1" value={returnQuantities[itemKey] || ''} onChange={(event) => setReturnQuantities((current) => ({ ...current, [itemKey]: event.target.value }))} placeholder="Quantity" aria-label={`Return quantity for ${item.name}`} className="w-full rounded-md border border-slate-200 px-2 py-2" />
+          </label>
+        })}</div>
+        <label className="mt-4 block text-sm font-semibold">Refund account<select value={returnPaymentMethod} onChange={(event) => setReturnPaymentMethod(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal"><option>Cash</option><option>UPI</option><option>Bank</option><option>Cheque</option></select></label>
+        <div className="mt-6 flex justify-end gap-2"><button type="button" onClick={() => setReturning(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold">Cancel</button><button type="submit" disabled={savingReturn} className="rounded-lg bg-[#172B4D] px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{savingReturn ? 'Saving…' : 'Record return'}</button></div>
       </form></div>}
       <Toast message={toast} />
     </AppLayout>

@@ -65,7 +65,11 @@ router.get("/details", async (req, res, next) => {
       });
     }
 
-    const transactionFilter = { shop: req.shopId, status: "Completed", type: "Cash Sale" };
+    const transactionFilter = {
+      shop: req.shopId,
+      status: "Completed",
+      type: { $in: ["Cash Sale", "Sales Return"] },
+    };
     if (req.query.from || req.query.to) {
       transactionFilter.transactionDate = {};
       if (req.query.from) {
@@ -80,7 +84,8 @@ router.get("/details", async (req, res, next) => {
         transactionFilter.transactionDate.$lte = to;
       }
     }
-    const saleTransactions = await Transaction.find(transactionFilter).select("_id").lean();
+    const transactions = await Transaction.find(transactionFilter).select("_id type items").lean();
+    const saleTransactions = transactions.filter((transaction) => transaction.type === "Cash Sale");
     const invoices = await Invoice.find({
       shop: req.shopId,
       transaction: { $in: saleTransactions.map((transaction) => transaction._id) },
@@ -96,7 +101,21 @@ router.get("/details", async (req, res, next) => {
           salesPaise: 0,
         };
         product.quantitySold += item.quantity;
-        product.salesPaise += item.lineTotalPaise ?? item.taxablePaise + (item.gstPaise || 0);
+        product.salesPaise += item.lineTotalPaise;
+        products.set(key, product);
+      }
+    }
+    for (const transaction of transactions.filter((item) => item.type === "Sales Return")) {
+      for (const item of transaction.items) {
+        const key = String(item.product);
+        const product = products.get(key) || {
+          productId: key,
+          name: item.name || "Item",
+          quantitySold: 0,
+          salesPaise: 0,
+        };
+        product.quantitySold -= item.quantity;
+        product.salesPaise -= item.lineTotalPaise;
         products.set(key, product);
       }
     }
@@ -132,8 +151,20 @@ router.get("/summary", async (req, res, next) => {
       Customer.aggregate([{ $match: { shop: req.shopId, active: true } }, { $group: { _id: null, totalPaise: { $sum: "$outstandingPaise" }, count: { $sum: 1 } } }]),
       Supplier.aggregate([{ $match: { shop: req.shopId, active: true } }, { $group: { _id: null, totalPaise: { $sum: "$outstandingPaise" }, count: { $sum: 1 } } }]),
       Product.find({ shop: req.shopId, active: true }).lean(),
-      StockMovement.find({ shop: req.shopId, type: "Sale" }).populate("transaction", "status transactionDate").lean(),
+      StockMovement.find({ shop: req.shopId, type: { $in: ["Sale", "Sales Return"] } }).populate("transaction", "status transactionDate").lean(),
     ]);
+    const reversedIds = transactions
+      .filter((transaction) => transaction.type === "Reversal" && transaction.reversalOf)
+      .map((transaction) => transaction.reversalOf);
+    const reversedOriginals = reversedIds.length
+      ? await Transaction.find({ shop: req.shopId, _id: { $in: reversedIds } })
+        .select("_id type amountPaise amountPaidPaise")
+        .lean()
+      : [];
+    const reversedOriginalById = new Map(reversedOriginals.map((transaction) => [
+      String(transaction._id),
+      transaction,
+    ]));
 
     const saleTransactionIds = transactions
       .filter((transaction) => transaction.type === "Cash Sale")
@@ -141,13 +172,17 @@ router.get("/summary", async (req, res, next) => {
     const invoices = await Invoice.find({
       shop: req.shopId,
       transaction: { $in: saleTransactionIds },
-    }).select("gstPaise").lean();
+    }).select("gstPaise returnedGstPaise").lean();
 
     const summary = transactions.reduce((totals, transaction) => {
       if (transaction.type === "Cash Sale") {
         totals.salesPaise += transaction.amountPaise;
         totals.receivedPaise += transaction.amountPaidPaise || 0;
         totals.salesCount += 1;
+      }
+      if (transaction.type === "Sales Return") {
+        totals.salesPaise -= transaction.amountPaise;
+        totals.receivedPaise -= transaction.amountPaidPaise || 0;
       }
       if (transaction.type === "Credit Given") totals.ledgerCreditPaise += transaction.amountPaise;
       if (transaction.type === "Payment Received") totals.receivedPaise += transaction.amountPaise;
@@ -156,7 +191,15 @@ router.get("/summary", async (req, res, next) => {
         totals.purchasesPaise += transaction.amountPaise;
         totals.paidToSuppliersPaise += transaction.amountPaidPaise || 0;
       }
+      if (transaction.type === "Purchase Return") {
+        totals.purchasesPaise -= transaction.amountPaise;
+        totals.paidToSuppliersPaise -= transaction.amountPaidPaise || 0;
+      }
       if (transaction.type === "Supplier Payment") totals.paidToSuppliersPaise += transaction.amountPaise;
+      if (transaction.type === "Reversal") {
+        const reversed = reversedOriginalById.get(String(transaction.reversalOf));
+        if (reversed?.type === "Sales Return") totals.receivedPaise += reversed.amountPaidPaise || 0;
+      }
       return totals;
     }, { salesPaise: 0, salesCount: 0, ledgerCreditPaise: 0, receivedPaise: 0, expensesPaise: 0, purchasesPaise: 0, paidToSuppliersPaise: 0 });
 
@@ -167,9 +210,16 @@ router.get("/summary", async (req, res, next) => {
         if (filter.transactionDate.$gte && date < filter.transactionDate.$gte) return total;
         if (filter.transactionDate.$lte && date > filter.transactionDate.$lte) return total;
       }
-      return total + Math.abs(movement.quantity) * (movement.unitCostPaise || 0);
+      const movementCostPaise = Math.abs(movement.quantity) * (movement.unitCostPaise || 0);
+      return total + (movement.type === "Sales Return" ? -movementCostPaise : movementCostPaise);
     }, 0);
-    const gstCollectedPaise = invoices.reduce((total, invoice) => total + (invoice.gstPaise || 0), 0);
+    const salesReturnGstPaise = transactions
+      .filter((transaction) => transaction.type === "Sales Return")
+      .reduce((total, transaction) => total + (transaction.gstPaise || 0), 0);
+    const gstCollectedPaise = invoices.reduce(
+      (total, invoice) => total + (invoice.gstPaise || 0),
+      0,
+    ) - salesReturnGstPaise;
 
     return res.json({
       success: true,

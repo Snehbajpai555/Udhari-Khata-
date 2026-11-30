@@ -2,6 +2,7 @@ import express from "express";
 import { z } from "zod";
 import Transaction from "../models/Transaction.js";
 import Invoice from "../models/Invoice.js";
+import Payment from "../models/Payment.js";
 import StockMovement from "../models/StockMovement.js";
 import { requireAuth, requireShop, requireRole, requirePermission } from "../middlewares/auth.js";
 import {
@@ -9,6 +10,7 @@ import {
   createPayment,
   createSale,
   createPurchase,
+  createReturn,
   createExpense,
   createSupplierPayment,
   updateTransactionMetadata,
@@ -63,7 +65,7 @@ router.get("/", async (req, res, next) => {
       ...items.map((item) => item._id),
       ...items.filter((item) => item.type === "Reversal" && item.reversalOf).map((item) => item.reversalOf),
     ];
-    const [invoices, purchaseMovements] = await Promise.all([
+    const [invoices, purchaseMovements, returnTransactions, payments] = await Promise.all([
       Invoice.find({ shop: req.shopId, transaction: { $in: detailTransactionIds } })
         .select("transaction items")
         .populate("items.product", "name")
@@ -73,15 +75,44 @@ router.get("/", async (req, res, next) => {
         transaction: { $in: detailTransactionIds },
         type: "Purchase",
       })
-        .select("transaction product quantity")
+        .select("transaction product productName quantity returnedQuantity unitCostPaise")
         .populate("product", "name")
         .lean(),
+      Transaction.find({
+        shop: req.shopId,
+        _id: { $in: detailTransactionIds },
+        type: { $in: ["Sales Return", "Purchase Return"] },
+      }).select("_id items").lean(),
+      Payment.find({
+        shop: req.shopId,
+        transaction: { $in: items.map((item) => item._id) },
+      }).select("transaction allocations").populate("allocations.invoice", "reference").lean(),
     ]);
     const invoiceItemsByTransaction = new Map(invoices.map((invoice) => [
       String(invoice.transaction),
-      invoice.items.map((item) => ({
+      invoice.items.map((item, lineIndex) => ({
+        lineIndex,
+        productId: String(item.product?._id || item.product),
         name: item.name || item.product?.name || "Item",
         quantity: item.quantity,
+        returnableQuantity: item.quantity - (item.returnedQuantity || 0),
+        returnedQuantity: item.returnedQuantity || 0,
+        unitPricePaise: item.unitPricePaise,
+        gstPercent: item.gstPercent || 0,
+        gstPaise: item.gstPaise || 0,
+        lineTotalPaise: item.lineTotalPaise,
+        returnedPaise: item.returnedPaise || 0,
+      })),
+    ]));
+    const returnItemsByTransaction = new Map(returnTransactions.map((transaction) => [
+      String(transaction._id),
+      transaction.items,
+    ]));
+    const allocationsByTransaction = new Map(payments.map((payment) => [
+      String(payment.transaction),
+      (payment.allocations || []).map((allocation) => ({
+        reference: allocation.invoice?.reference || "Invoice",
+        amountPaise: allocation.amountPaise,
       })),
     ]));
     const purchaseItemsByTransaction = new Map();
@@ -89,8 +120,12 @@ router.get("/", async (req, res, next) => {
       const key = String(movement.transaction);
       const transactionItems = purchaseItemsByTransaction.get(key) || [];
       transactionItems.push({
-        name: movement.product?.name || "Item",
+        productId: String(movement.product?._id || movement.product),
+        name: movement.productName || movement.product?.name || "Item",
         quantity: movement.quantity,
+        returnableQuantity: movement.quantity - (movement.returnedQuantity || 0),
+        unitPricePaise: movement.unitCostPaise || 0,
+        lineTotalPaise: movement.quantity * (movement.unitCostPaise || 0),
       });
       purchaseItemsByTransaction.set(key, transactionItems);
     }
@@ -100,8 +135,13 @@ router.get("/", async (req, res, next) => {
       );
       return {
         ...item,
-        items: invoiceItemsByTransaction.get(detailTransactionId)
+        supplierName: item.supplierName || item.supplier?.name || "",
+        allocations: allocationsByTransaction.get(String(item._id)) || [],
+        items: returnItemsByTransaction.get(detailTransactionId)?.length
+          ? returnItemsByTransaction.get(detailTransactionId)
+          : invoiceItemsByTransaction.get(detailTransactionId)
           || purchaseItemsByTransaction.get(detailTransactionId)
+          || item.items
           || [],
       };
     });
@@ -142,6 +182,10 @@ router.post("/payment", requireRole("Owner", "Manager", "Staff"), async (req, re
     customerId: z.string().min(1),
     amountPaise: paise.min(1),
     paymentMethod: receiptMethod.optional(),
+    allocations: z.array(z.object({
+      invoiceId: z.string().regex(/^[a-f\d]{24}$/i),
+      amountPaise: paise.min(1),
+    })).max(100).optional(),
     description: z.string().trim().max(300).optional().default(""),
     transactionDate: z.string().datetime({ offset: true }).optional(),
   });
@@ -279,6 +323,33 @@ router.patch("/:id", requireRole("Owner", "Manager"), async (req, res, next) => 
       ...parsed.data,
     });
     return res.json({ success: true, data });
+  } catch (error) {
+    return handleError(res, next, error);
+  }
+});
+
+router.post("/:id/return", requireRole("Owner", "Manager"), async (req, res, next) => {
+  const parsed = z.object({
+    items: z.array(z.object({
+      lineIndex: z.number().int().nonnegative().optional(),
+      productId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
+      quantity: z.number().int().min(1).max(1000000),
+    }).refine((item) => (item.lineIndex !== undefined) !== (item.productId !== undefined))).min(1).max(100),
+    paymentMethod: receiptMethod.optional().default("Cash"),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Invalid return.", errors: parsed.error.flatten() });
+  const idempotency = getIdempotencyKey(req, res);
+  if (!idempotency.valid) return;
+  try {
+    const data = await createReturn({
+      shopId: req.shopId,
+      actorId: req.userId,
+      transactionId: req.params.id,
+      idempotencyKey: idempotency.value,
+      ipAddress: req.ip,
+      ...parsed.data,
+    });
+    return res.status(201).json({ success: true, data });
   } catch (error) {
     return handleError(res, next, error);
   }

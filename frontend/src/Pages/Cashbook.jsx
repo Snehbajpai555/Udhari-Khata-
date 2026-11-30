@@ -31,6 +31,10 @@ export default function Cashbook() {
   const [summary, setSummary] = useState({ receivedPaise: 0, paidPaise: 0, netMovementPaise: 0 })
   const [customers, setCustomers] = useState([])
   const [suppliers, setSuppliers] = useState([])
+  const [openInvoices, setOpenInvoices] = useState([])
+  const [invoiceAllocations, setInvoiceAllocations] = useState({})
+  const [allocationMode, setAllocationMode] = useState('automatic')
+  const [invoiceLoading, setInvoiceLoading] = useState(false)
   const [period, setPeriod] = useState('Today')
   const [open, setOpen] = useState(quickAction === 'receive' || quickAction === 'supplier-payment')
   const [description, setDescription] = useState('')
@@ -85,6 +89,16 @@ export default function Cashbook() {
     return () => { active = false }
   }, [])
 
+  useEffect(() => {
+    if (!open || type !== 'Received' || !customerId) return undefined
+    let active = true
+    apiGet(`/api/invoices?customerId=${customerId}&outstanding=true&limit=100`)
+      .then((result) => { if (active) setOpenInvoices(result.data) })
+      .catch((error) => { if (active) setToast(error.message) })
+      .finally(() => { if (active) setInvoiceLoading(false) })
+    return () => { active = false }
+  }, [customerId, open, type])
+
   const addEntry = async (event) => {
     event.preventDefault()
     const amountPaise = Math.round(Number(amount) * 100)
@@ -110,6 +124,20 @@ export default function Cashbook() {
       setToast('Payment cannot exceed the supplier outstanding balance.')
       return
     }
+    const allocations = Object.entries(invoiceAllocations)
+      .map(([invoiceId, value]) => ({ invoiceId, amountPaise: Math.round(Number(value) * 100) }))
+      .filter((allocation) => allocation.amountPaise > 0)
+    if (type === 'Received' && allocationMode === 'specific') {
+      if (!allocations.length) {
+        setToast('Choose at least one outstanding invoice to allocate this payment.')
+        return
+      }
+      if (allocations.some((allocation) => !Number.isSafeInteger(allocation.amountPaise)) ||
+        allocations.reduce((total, allocation) => total + allocation.amountPaise, 0) > amountPaise) {
+        setToast('Invoice allocations cannot exceed the payment amount.')
+        return
+      }
+    }
     setSaving(true)
     try {
       const endpoint = type === 'Received'
@@ -118,7 +146,13 @@ export default function Cashbook() {
           ? '/api/transactions/supplier-payment'
           : '/api/transactions/expense'
       const body = type === 'Received'
-        ? { customerId, amountPaise, paymentMethod: account, description: description.trim() }
+        ? {
+          customerId,
+          amountPaise,
+          paymentMethod: account,
+          description: description.trim(),
+          ...(allocationMode === 'specific' ? { allocations } : {}),
+        }
         : type === 'Supplier payment'
           ? { supplierId, amountPaise, paymentMethod: account, description: description.trim() }
           : { category: category.trim() || 'General', amountPaise, paymentMethod: account, description: description.trim() }
@@ -129,6 +163,9 @@ export default function Cashbook() {
       setAmount('')
       setCustomerId('')
       setSupplierId('')
+      setOpenInvoices([])
+      setInvoiceAllocations({})
+      setAllocationMode('automatic')
       setOpen(false)
       const nextParams = new URLSearchParams(searchParams)
       nextParams.delete('action')
@@ -181,8 +218,23 @@ export default function Cashbook() {
           <div className="mt-5 space-y-4">
             <label className="block text-sm font-semibold">Type<select value={type} onChange={(event) => { setType(event.target.value); setCustomerId(''); setSupplierId(''); setAmount('') }} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal"><option>Received</option><option>Supplier payment</option><option>Expense</option></select></label>
             {type === 'Received' && <>
-              <label className="block text-sm font-semibold">Customer<select required value={customerId} onChange={(event) => setCustomerId(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal"><option value="">Select customer with a balance due</option>{customers.filter((customer) => customer.outstandingPaise > 0).map((customer) => <option key={customer._id} value={customer._id}>{customer.name} · due {money(customer.outstandingPaise)}</option>)}</select></label>
+              <label className="block text-sm font-semibold">Customer<select required value={customerId} onChange={(event) => { setCustomerId(event.target.value); setOpenInvoices([]); setInvoiceAllocations({}); setInvoiceLoading(Boolean(event.target.value)) }} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal"><option value="">Select customer with a balance due</option>{customers.filter((customer) => customer.outstandingPaise > 0).map((customer) => <option key={customer._id} value={customer._id}>{customer.name} · due {money(customer.outstandingPaise)}</option>)}</select></label>
               {selectedCustomer && <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">{selectedCustomer.name} · {selectedCustomer.phone || 'No phone'} · Due {money(selectedCustomer.outstandingPaise)}</p>}
+              {selectedCustomer && <div>
+                <label className="block text-sm font-semibold">Apply payment<select value={allocationMode} onChange={(event) => { setAllocationMode(event.target.value); setInvoiceAllocations({}) }} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal"><option value="automatic">Automatically apply to oldest outstanding bills</option><option value="specific">Choose bills and amounts</option></select></label>
+                {allocationMode === 'automatic' && <p className="mt-2 text-xs text-slate-500">The payment will be applied to oldest unpaid invoices first. Any remainder reduces the customer account balance.</p>}
+                {allocationMode === 'specific' && <div className="mt-3 space-y-2">
+                  <p className="text-xs text-slate-500">Any amount not allocated to these bills reduces the customer account balance.</p>
+                  {invoiceLoading ? <p className="text-sm text-slate-500">Loading outstanding bills…</p> : openInvoices.length ? openInvoices.map((invoice) => {
+                    const duePaise = invoice.totalPaise - (invoice.returnedPaise || 0) - invoice.amountPaidPaise
+                    return <label key={invoice._id} className="grid grid-cols-[1fr_125px] items-center gap-3 rounded-lg border border-slate-200 p-3 text-xs">
+                      <span className="text-slate-600"><strong className="block text-sm text-slate-800">{invoice.reference}</strong>{invoice.invoiceDate?.slice(0, 10)} · due {money(duePaise)}</span>
+                      <input type="number" min="0" step="0.01" max={duePaise / 100} value={invoiceAllocations[invoice._id] || ''} onChange={(event) => setInvoiceAllocations((current) => ({ ...current, [invoice._id]: event.target.value }))} placeholder="₹ amount" aria-label={`Amount applied to invoice ${invoice.reference}`} className="w-full rounded-md border border-slate-200 px-2 py-2 text-sm" />
+                    </label>
+                  }) : <p className="text-sm text-slate-500">No open invoices. The remaining account balance may be from opening balances or older ledger entries.</p>}
+                  <p className="text-right text-xs font-semibold text-slate-600">Allocated {money(Object.values(invoiceAllocations).reduce((total, value) => total + (Math.round(Number(value) * 100) || 0), 0))}</p>
+                </div>}
+              </div>}
             </>}
             {type === 'Supplier payment' && <>
               <label className="block text-sm font-semibold">Supplier<select required value={supplierId} onChange={(event) => setSupplierId(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal"><option value="">Select supplier with an outstanding balance</option>{suppliers.filter((supplier) => supplier.outstandingPaise > 0).map((supplier) => <option key={supplier._id} value={supplier._id}>{supplier.name} · owed {money(supplier.outstandingPaise)}</option>)}</select></label>
