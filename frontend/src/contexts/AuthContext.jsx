@@ -61,6 +61,21 @@ export function AuthProvider({ children }) {
       sessionStorage.setItem(SESSION_KEY, JSON.stringify(next))
       setSession(next)
     },
+    updateShop(shop) {
+      const current = session || readSession()
+      if (!current) return
+      const next = {
+        ...current,
+        shop: {
+          ...current.shop,
+          name: shop.name ?? current.shop?.name,
+          businessType: shop.businessType ?? current.shop?.businessType,
+          id: shop.id || shop._id || current.shop?.id,
+        },
+      }
+      sessionStorage.setItem(SESSION_KEY, JSON.stringify(next))
+      setSession(next)
+    },
     async signOut() {
       try {
         await logoutRequest()

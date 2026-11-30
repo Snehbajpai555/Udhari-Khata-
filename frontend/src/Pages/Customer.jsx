@@ -7,7 +7,7 @@ import Toast from '../Components/Toast'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../api/client'
 
 const money = (paise) => `₹ ${(paise / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
-const emptyForm = { name: '', phone: '', address: '', category: 'Regular', creditLimit: '', balance: '' }
+const emptyForm = { name: '', phone: '', address: '', accountType: 'Debtor', category: 'Regular', creditLimit: '', balance: '' }
 
 const initials = (name) => name.split(/\s+/).slice(0, 2).map((word) => word[0]).join('').toUpperCase()
 
@@ -62,6 +62,7 @@ export default function Customers() {
   const openEdit = (customer) => setDialog({
     id: customer._id,
     ...customer,
+    accountType: customer.accountType || 'Debtor',
     creditLimit: String(customer.creditLimitPaise / 100),
   })
 
@@ -145,18 +146,18 @@ export default function Customers() {
   }
 
   return (
-    <AppLayout title="Customers" subtitle="Customer balances and digital Khata records">
+    <AppLayout title="Customers · Debtors" subtitle="Debtors are customers who owe money to your shop">
       <div className="space-y-6">
         <PageHeader
           eyebrow="Customer Khata"
           title="Customers"
-          description="Track balances, contacts and payment follow-ups."
+          description="Track debtor balances, contacts and payment follow-ups."
           actions={<button type="button" onClick={openAdd} className="inline-flex items-center gap-2 rounded-lg bg-[#172B4D] px-4 py-2.5 text-sm font-bold text-white"><Plus size={16} /> Add customer</button>}
         />
 
         <section className="grid gap-4 sm:grid-cols-3">
           <MetricCard label="Customers" value={String(customers.length)} caption="Active customer accounts" icon={Users} />
-          <MetricCard label="Total outstanding" value={money(outstanding)} caption="Amount owed to the shop" />
+          <MetricCard label="Debtor balance" value={money(outstanding)} caption="Amount customers owe your shop" />
           <MetricCard label="High balances" value={String(overdue)} caption="Accounts needing follow-up" />
         </section>
 
@@ -180,11 +181,12 @@ export default function Customers() {
           ) : filtered.length ? (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[820px] text-left text-sm">
-                <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-5 py-3">Customer</th><th className="px-4 py-3">Category</th><th className="px-4 py-3">Contact</th><th className="px-4 py-3">Outstanding</th><th className="px-4 py-3">Last transaction</th><th className="px-5 py-3 text-right">Actions</th></tr></thead>
+                <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-5 py-3">Customer</th><th className="px-4 py-3">Account type</th><th className="px-4 py-3">Category</th><th className="px-4 py-3">Contact</th><th className="px-4 py-3">Owed to shop</th><th className="px-4 py-3">Last transaction</th><th className="px-5 py-3 text-right">Actions</th></tr></thead>
                 <tbody className="divide-y divide-slate-100">
                   {filtered.map((customer) => (
                     <tr key={customer._id} className="hover:bg-slate-50">
                       <td className="px-5 py-4"><button type="button" onClick={() => openProfile(customer)} className="flex items-center gap-3 text-left"><span className="flex h-10 w-10 items-center justify-center rounded-full bg-slate-100 text-xs font-bold text-[#172B4D]">{initials(customer.name)}</span><span><span className="block font-bold text-[#172B4D]">{customer.name}</span><span className="mt-0.5 block max-w-48 truncate text-xs text-slate-400">{customer.address}</span></span></button></td>
+                      <td className="px-4 py-4"><span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-700">{customer.accountType || 'Debtor'}</span></td>
                       <td className="px-4 py-4"><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">{customer.category}</span></td>
                       <td className="px-4 py-4 text-slate-600">{customer.phone}</td>
                       <td className="px-4 py-4"><p className={`font-bold ${customer.outstandingPaise ? 'text-red-600' : 'text-green-700'}`}>{money(customer.outstandingPaise)}</p><p className="mt-0.5 text-xs text-slate-400">Limit {money(customer.creditLimitPaise)}</p></td>
@@ -207,11 +209,12 @@ export default function Customers() {
             <div className="flex items-center justify-between"><h2 className="text-lg font-bold text-[#172B4D]">{dialog.id ? 'Edit customer' : 'Add customer'}</h2><button type="button" onClick={() => setDialog(null)} className="rounded-lg p-2 text-slate-400"><X size={18} /></button></div>
             <div className="mt-5 grid gap-4 sm:grid-cols-2">
               <label className="sm:col-span-2 text-sm font-semibold text-slate-700">Name<input required value={dialog.name} onChange={(event) => setDialog({ ...dialog, name: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+              <label className="text-sm font-semibold text-slate-700">Account type<input readOnly value="Debtor" className="mt-1.5 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 font-normal text-slate-600" /><span className="mt-1 block text-xs font-normal text-slate-500">Customers owe your shop. Suppliers are recorded as creditors.</span></label>
               <label className="text-sm font-semibold text-slate-700">Mobile number<input required value={dialog.phone} onChange={(event) => setDialog({ ...dialog, phone: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
               <label className="text-sm font-semibold text-slate-700">Category<select value={dialog.category} onChange={(event) => setDialog({ ...dialog, category: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal"><option>Regular</option><option>Retail</option><option>Wholesale</option></select></label>
               <label className="sm:col-span-2 text-sm font-semibold text-slate-700">Address<textarea rows="2" value={dialog.address} onChange={(event) => setDialog({ ...dialog, address: event.target.value })} className="mt-1.5 w-full resize-none rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
               <label className="text-sm font-semibold text-slate-700">Credit limit<input type="number" min="0" step="0.01" value={dialog.creditLimit} onChange={(event) => setDialog({ ...dialog, creditLimit: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
-              {!dialog.id && <label className="text-sm font-semibold text-slate-700">Opening balance<input type="number" min="0" step="0.01" value={dialog.balance || ''} onChange={(event) => setDialog({ ...dialog, balance: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>}
+              {!dialog.id && <label className="text-sm font-semibold text-slate-700">Opening debtor balance<input type="number" min="0" step="0.01" value={dialog.balance || ''} onChange={(event) => setDialog({ ...dialog, balance: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>}
             </div>
             <div className="mt-6 flex justify-end gap-2"><button type="button" onClick={() => setDialog(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold text-slate-700">Cancel</button><button type="submit" className="rounded-lg bg-[#172B4D] px-4 py-2 text-sm font-bold text-white">{dialog.id ? 'Save changes' : 'Add customer'}</button></div>
           </form>
@@ -222,7 +225,7 @@ export default function Customers() {
         <div className="fixed inset-0 z-[85] flex justify-end bg-slate-950/30" onMouseDown={(event) => event.target === event.currentTarget && setProfile(null)}>
           <aside className="h-full w-full max-w-md overflow-y-auto bg-white p-6 shadow-2xl">
             <div className="flex items-start justify-between"><div className="flex items-center gap-3"><span className="flex h-12 w-12 items-center justify-center rounded-full bg-[#E9F5F3] text-sm font-bold text-[#159A8A]">{initials(profile.name)}</span><div><h2 className="font-bold text-[#172B4D]">{profile.name}</h2><p className="mt-1 text-sm text-slate-500">{profile.category} customer</p></div></div><button type="button" onClick={() => setProfile(null)} className="rounded-lg p-2 text-slate-400"><X size={18} /></button></div>
-            <div className="mt-6 rounded-xl border border-slate-200 p-4"><p className="text-xs font-bold uppercase tracking-wide text-slate-400">Outstanding balance</p><p className="mt-2 text-2xl font-bold text-red-600">{money(profile.outstandingPaise)}</p><p className="mt-2 text-xs text-slate-500">Credit limit {money(profile.creditLimitPaise)}</p></div>
+            <div className="mt-6 rounded-xl border border-slate-200 p-4"><p className="text-xs font-bold uppercase tracking-wide text-slate-400">Customer owes your shop</p><p className="mt-2 text-2xl font-bold text-red-600">{money(profile.outstandingPaise)}</p><p className="mt-2 text-xs text-slate-500">Credit limit {money(profile.creditLimitPaise)}</p></div>
             <dl className="mt-5 space-y-4 text-sm"><div><dt className="text-slate-400">Phone</dt><dd className="mt-1 font-semibold text-slate-700">{profile.phone}</dd></div><div><dt className="text-slate-400">Address</dt><dd className="mt-1 font-semibold text-slate-700">{profile.address || '—'}</dd></div></dl>
             <div className="mt-6 flex items-center justify-between"><h3 className="font-bold text-[#172B4D]">Khata ledger</h3><button type="button" onClick={() => exportStatement(profile)} className="text-xs font-bold text-[#159A8A]">Export CSV</button></div>
             {ledgerLoading ? <p className="mt-3 text-sm text-slate-500">Loading ledger…</p> : ledger.length ? <div className="mt-3 divide-y divide-slate-100">{ledger.map((entry) => <div key={entry._id} className="py-3"><div className="flex justify-between gap-3"><p className="font-semibold text-slate-700">{entry.type}</p><p className="font-bold text-[#172B4D]">{money(entry.amountPaise)}</p></div><p className="mt-1 text-xs text-slate-500">{entry.transactionDate?.slice(0, 10)} · {entry.reference}</p></div>)}</div> : <p className="mt-3 text-sm text-slate-500">No ledger activity yet.</p>}

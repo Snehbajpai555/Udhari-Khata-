@@ -60,10 +60,10 @@ export const Dashboard = () => {
   }, [period])
 
   const quickActions = [
-    { label: 'Add transaction', icon: WalletCards, path: '/transactions' },
-    { label: 'Add customer', icon: Plus, path: '/customers' },
-    { label: 'Receive payment', icon: ArrowDownLeft, path: '/transactions' },
-    { label: 'Create bill', icon: ReceiptText, path: '/billing' },
+    { label: 'Create bill', icon: ReceiptText, path: '/transactions?view=billing' },
+    { label: 'Add customer', icon: Plus, path: '/parties?type=debtor' },
+    { label: 'Receive payment', icon: ArrowDownLeft, path: '/cashbook?action=receive' },
+    { label: 'Pay supplier', icon: ArrowUpRight, path: '/cashbook?action=supplier-payment' },
   ]
 
   return (
@@ -77,10 +77,10 @@ export const Dashboard = () => {
           </div>
           <button
             type="button"
-            onClick={() => navigate('/transactions')}
+            onClick={() => navigate('/transactions?view=billing')}
             className="inline-flex w-fit items-center gap-2 rounded-lg bg-[#172B4D] px-4 py-2.5 text-sm font-bold text-white"
           >
-            <Plus size={16} /> Add transaction
+            <Plus size={16} /> Create bill
           </button>
         </section>
 

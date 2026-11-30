@@ -1,5 +1,7 @@
 import express from "express";
+import { z } from "zod";
 import Customer from "../models/Customer.js";
+import Invoice from "../models/Invoice.js";
 import Product from "../models/Product.js";
 import Supplier from "../models/Supplier.js";
 import StockMovement from "../models/StockMovement.js";
@@ -8,6 +10,109 @@ import { requireAuth, requireShop, requirePermission } from "../middlewares/auth
 
 const router = express.Router();
 router.use(requireAuth, requireShop, requirePermission("reports"));
+
+router.get("/details", async (req, res, next) => {
+  const parsedType = z.enum([
+    "customer-outstanding",
+    "supplier-outstanding",
+    "inventory-valuation",
+    "product-performance",
+  ]).safeParse(req.query.type);
+  if (!parsedType.success) {
+    return res.status(400).json({ success: false, message: "Choose a supported report detail type." });
+  }
+  try {
+    const page = Math.max(Number(req.query.page) || 1, 1);
+    const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 100);
+    if (parsedType.data === "customer-outstanding" || parsedType.data === "supplier-outstanding") {
+      const Model = parsedType.data === "customer-outstanding" ? Customer : Supplier;
+      const filter = { shop: req.shopId, active: true, outstandingPaise: { $gt: 0 } };
+      const [items, total] = await Promise.all([
+        Model.find(filter)
+          .select("name phone email outstandingPaise")
+          .sort({ outstandingPaise: -1, name: 1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .lean(),
+        Model.countDocuments(filter),
+      ]);
+      return res.json({
+        success: true,
+        data: items,
+        pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+      });
+    }
+
+    if (parsedType.data === "inventory-valuation") {
+      const filter = { shop: req.shopId, active: true };
+      const [products, total] = await Promise.all([
+        Product.find(filter)
+          .select("name sku stock purchasePricePaise minimumStock")
+          .sort({ name: 1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .lean(),
+        Product.countDocuments(filter),
+      ]);
+      const items = products.map((product) => ({
+        ...product,
+        inventoryValuePaise: product.stock * product.purchasePricePaise,
+      }));
+      return res.json({
+        success: true,
+        data: items,
+        pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+      });
+    }
+
+    const transactionFilter = { shop: req.shopId, status: "Completed", type: "Cash Sale" };
+    if (req.query.from || req.query.to) {
+      transactionFilter.transactionDate = {};
+      if (req.query.from) {
+        const from = new Date(req.query.from);
+        if (Number.isNaN(from.getTime())) return res.status(400).json({ success: false, message: "Invalid from date." });
+        transactionFilter.transactionDate.$gte = from;
+      }
+      if (req.query.to) {
+        const to = new Date(req.query.to);
+        if (Number.isNaN(to.getTime())) return res.status(400).json({ success: false, message: "Invalid to date." });
+        to.setHours(23, 59, 59, 999);
+        transactionFilter.transactionDate.$lte = to;
+      }
+    }
+    const saleTransactions = await Transaction.find(transactionFilter).select("_id").lean();
+    const invoices = await Invoice.find({
+      shop: req.shopId,
+      transaction: { $in: saleTransactions.map((transaction) => transaction._id) },
+    }).select("items").populate("items.product", "name").lean();
+    const products = new Map();
+    for (const invoice of invoices) {
+      for (const item of invoice.items) {
+        const key = String(item.product?._id || item.product);
+        const product = products.get(key) || {
+          productId: key,
+          name: item.name || item.product?.name || "Item",
+          quantitySold: 0,
+          salesPaise: 0,
+        };
+        product.quantitySold += item.quantity;
+        product.salesPaise += item.lineTotalPaise ?? item.taxablePaise + (item.gstPaise || 0);
+        products.set(key, product);
+      }
+    }
+    const allItems = [...products.values()].sort((a, b) =>
+      b.quantitySold - a.quantitySold || b.salesPaise - a.salesPaise,
+    );
+    const total = allItems.length;
+    return res.json({
+      success: true,
+      data: allItems.slice((page - 1) * limit, page * limit),
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
 
 router.get("/summary", async (req, res, next) => {
   try {
@@ -30,10 +135,19 @@ router.get("/summary", async (req, res, next) => {
       StockMovement.find({ shop: req.shopId, type: "Sale" }).populate("transaction", "status transactionDate").lean(),
     ]);
 
+    const saleTransactionIds = transactions
+      .filter((transaction) => transaction.type === "Cash Sale")
+      .map((transaction) => transaction._id);
+    const invoices = await Invoice.find({
+      shop: req.shopId,
+      transaction: { $in: saleTransactionIds },
+    }).select("gstPaise").lean();
+
     const summary = transactions.reduce((totals, transaction) => {
       if (transaction.type === "Cash Sale") {
         totals.salesPaise += transaction.amountPaise;
         totals.receivedPaise += transaction.amountPaidPaise || 0;
+        totals.salesCount += 1;
       }
       if (transaction.type === "Credit Given") totals.ledgerCreditPaise += transaction.amountPaise;
       if (transaction.type === "Payment Received") totals.receivedPaise += transaction.amountPaise;
@@ -44,7 +158,7 @@ router.get("/summary", async (req, res, next) => {
       }
       if (transaction.type === "Supplier Payment") totals.paidToSuppliersPaise += transaction.amountPaise;
       return totals;
-    }, { salesPaise: 0, ledgerCreditPaise: 0, receivedPaise: 0, expensesPaise: 0, purchasesPaise: 0, paidToSuppliersPaise: 0 });
+    }, { salesPaise: 0, salesCount: 0, ledgerCreditPaise: 0, receivedPaise: 0, expensesPaise: 0, purchasesPaise: 0, paidToSuppliersPaise: 0 });
 
     const cogsPaise = movements.reduce((total, movement) => {
       if (!movement.transaction || movement.transaction.status !== "Completed") return total;
@@ -55,13 +169,15 @@ router.get("/summary", async (req, res, next) => {
       }
       return total + Math.abs(movement.quantity) * (movement.unitCostPaise || 0);
     }, 0);
+    const gstCollectedPaise = invoices.reduce((total, invoice) => total + (invoice.gstPaise || 0), 0);
 
     return res.json({
       success: true,
       data: {
         ...summary,
+        gstCollectedPaise,
         cogsPaise,
-        grossProfitPaise: summary.salesPaise - cogsPaise,
+        grossProfitPaise: summary.salesPaise - gstCollectedPaise - cogsPaise,
         customerOutstandingPaise: customers[0]?.totalPaise || 0,
         customerCount: customers[0]?.count || 0,
         supplierOutstandingPaise: suppliers[0]?.totalPaise || 0,

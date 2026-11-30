@@ -6,12 +6,10 @@ import Landing from "./Pages/Landing.jsx";
 import Login from "./Pages/Login.jsx";
 import Signup from "./Pages/Signup.jsx";
 import { Dashboard } from "./Pages/Dashboard.jsx";
-import Customers from "./Pages/Customer.jsx";
+import Parties from "./Pages/Parties.jsx";
 import Transaction from "./Pages/transaction.jsx";
 import Inventory from "./Pages/Inventory.jsx";
-import Billing from "./Pages/Billing.jsx";
 import Cashbook from "./Pages/Cashbook.jsx";
-import Suppliers from "./Pages/Suppliers.jsx";
 import Reports from "./Pages/Reports.jsx";
 import Assistant from "./Pages/Assistant.jsx";
 import Settings from "./Pages/Settings.jsx";
@@ -40,12 +38,13 @@ function App() {
             <Route path="/login" element={<GuestRoute><Login /></GuestRoute>} />
             <Route path="/signup" element={<GuestRoute><Signup /></GuestRoute>} />
             <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
-            <Route path="/customers" element={<ProtectedRoute><Customers /></ProtectedRoute>} />
+            <Route path="/parties" element={<ProtectedRoute><Parties /></ProtectedRoute>} />
+            <Route path="/customers" element={<ProtectedRoute><Navigate to="/parties?type=debtor" replace /></ProtectedRoute>} />
             <Route path="/transactions" element={<ProtectedRoute><Transaction /></ProtectedRoute>} />
             <Route path="/inventory" element={<ProtectedRoute><Inventory /></ProtectedRoute>} />
-            <Route path="/billing" element={<ProtectedRoute><Billing /></ProtectedRoute>} />
+            <Route path="/billing" element={<ProtectedRoute><Navigate to="/transactions?view=billing" replace /></ProtectedRoute>} />
             <Route path="/cashbook" element={<ProtectedRoute><Cashbook /></ProtectedRoute>} />
-            <Route path="/suppliers" element={<ProtectedRoute><Suppliers /></ProtectedRoute>} />
+            <Route path="/suppliers" element={<ProtectedRoute><Navigate to="/parties?type=creditor" replace /></ProtectedRoute>} />
             <Route path="/reports" element={<ProtectedRoute><Reports /></ProtectedRoute>} />
             <Route path="/assistant" element={<ProtectedRoute><Assistant /></ProtectedRoute>} />
             <Route path="/settings" element={<ProtectedRoute><Settings /></ProtectedRoute>} />

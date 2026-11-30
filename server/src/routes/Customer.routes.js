@@ -32,7 +32,11 @@ router.get("/", async (req, res, next) => {
       Customer.find(query).sort({ name: 1 }).skip((page - 1) * limit).limit(limit).lean(),
       Customer.countDocuments(query),
     ]);
-    return res.json({ success: true, data: items, pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
+    return res.json({
+      success: true,
+      data: items.map((item) => ({ ...item, accountType: item.accountType || "Debtor" })),
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    });
   } catch (error) {
     return next(error);
   }
@@ -46,7 +50,11 @@ router.get("/:id/ledger", async (req, res, next) => {
       shop: req.shopId,
       customer: customer._id,
     }).sort({ transactionDate: -1 }).limit(200).lean();
-    return res.json({ success: true, customer, data: transactions });
+    return res.json({
+      success: true,
+      customer: { ...customer, accountType: customer.accountType || "Debtor" },
+      data: transactions,
+    });
   } catch (error) {
     return next(error);
   }
@@ -61,6 +69,7 @@ router.post("/", requireRole("Owner", "Manager", "Staff"), async (req, res, next
     const customer = await Customer.create({
       shop: req.shopId,
       ...parsed.data,
+      accountType: "Debtor",
       outstandingPaise: parsed.data.openingBalancePaise,
     });
     return res.status(201).json({ success: true, data: customer });
@@ -75,7 +84,7 @@ router.patch("/:id", requireRole("Owner", "Manager"), async (req, res, next) => 
   try {
     const customer = await Customer.findOneAndUpdate(
       { _id: req.params.id, shop: req.shopId },
-      { $set: parsed.data },
+      { $set: { ...parsed.data, accountType: "Debtor" } },
       { returnDocument: "after", runValidators: true },
     );
     if (!customer) return res.status(404).json({ success: false, message: "Customer not found." });

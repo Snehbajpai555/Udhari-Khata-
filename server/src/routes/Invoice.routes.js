@@ -15,7 +15,7 @@ router.get("/", async (req, res, next) => {
       Invoice.find(query)
         .populate("customer", "name phone")
         .populate("items.product", "name sku")
-        .sort({ createdAt: -1 })
+        .sort({ invoiceDate: -1, createdAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
         .lean(),

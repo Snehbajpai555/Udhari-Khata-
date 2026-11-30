@@ -28,6 +28,7 @@ let shopA;
 let shopB;
 let customerA;
 let customerB;
+let supplierA;
 let productA;
 let productB;
 let tokenA;
@@ -102,6 +103,15 @@ before(async () => {
 
   customerA = await Customer.create({ shop: shopA._id, name: "Customer One", phone: randomPhone() });
   customerB = await Customer.create({ shop: shopB._id, name: "Customer Two", phone: randomPhone() });
+  await Customer.updateMany(
+    { _id: { $in: [customerA._id, customerB._id] } },
+    { $unset: { accountType: "" } },
+  );
+  supplierA = await Supplier.create({
+    shop: shopA._id,
+    name: "Supplier One",
+    outstandingPaise: 30000,
+  });
   productA = await Product.create({
     shop: shopA._id,
     name: "Product One",
@@ -168,8 +178,10 @@ test("reversals, idempotency, tenant scoping, references, and staff permissions"
     const customersForA = await request("/api/customers", tokenA);
     assert.equal(customersForA.status, 200);
     assert.deepEqual(customersForA.body.data.map((item) => String(item._id)), [String(customerA._id)]);
+    assert.equal(customersForA.body.data[0].accountType, "Debtor");
     const customersForB = await request("/api/customers", tokenB);
     assert.deepEqual(customersForB.body.data.map((item) => String(item._id)), [String(customerB._id)]);
+    assert.equal(customersForB.body.data[0].accountType, "Debtor");
 
     const crossShopEdit = await request(`/api/customers/${customerB._id}`, tokenA, { name: "Changed" }, "PATCH");
     assert.equal(crossShopEdit.status, 404);
@@ -210,6 +222,7 @@ test("reversals, idempotency, tenant scoping, references, and staff permissions"
     assert.notEqual(String(localTransaction._id), String(foreignTransaction._id));
     assert.notEqual(localTransaction.reference, foreignTransaction.reference);
     assert.equal(await Transaction.countDocuments({ idempotencyKey: sharedKey }), 2);
+    assert.equal((await Product.findById(productA._id)).stock, 5);
     const crossShopReverse = await request(
       `/api/transactions/${foreignTransaction._id}/reverse`,
       tokenA,
@@ -236,6 +249,22 @@ test("reversals, idempotency, tenant scoping, references, and staff permissions"
     assert.equal((await Customer.findById(customerA._id)).outstandingPaise, 50000);
 
     const creditId = first.body.data._id;
+    const changedDate = "2024-06-15T00:00:00.000Z";
+    const metadataEdit = await request(`/api/transactions/${creditId}`, tokenA, {
+      transactionDate: changedDate,
+      description: "Corrected transaction note",
+      amountPaise: 1,
+    }, "PATCH");
+    assert.equal(metadataEdit.status, 200);
+    assert.equal(metadataEdit.body.data.amountPaise, 50000);
+    assert.equal(metadataEdit.body.data.description, "Corrected transaction note");
+    assert.equal(new Date(metadataEdit.body.data.transactionDate).toISOString(), changedDate);
+    assert.equal(await AuditLog.countDocuments({
+      shop: shopA._id,
+      entityId: new mongoose.Types.ObjectId(creditId),
+      action: "TRANSACTION_METADATA_UPDATED",
+    }), 1);
+
     const payment = await request("/api/transactions/payment", tokenA, {
       customerId: String(customerA._id),
       amountPaise: 20000,
@@ -270,15 +299,81 @@ test("reversals, idempotency, tenant scoping, references, and staff permissions"
   });
 
   await t.test("reverses sale stock, invoice, and payment records atomically", async () => {
+    const untrackedCreditSale = await request("/api/transactions/sale", tokenA, {
+      amountPaidPaise: 0,
+      paymentMethod: "Credit",
+      items: [{ productId: String(productA._id), quantity: 1 }],
+    });
+    assert.equal(untrackedCreditSale.status, 422);
+    assert.equal((await Product.findById(productA._id)).stock, 5);
+    const invalidTaxSale = await request("/api/transactions/sale", tokenA, {
+      amountPaidPaise: 10000,
+      items: [{ productId: String(productA._id), quantity: 1, gstPercent: 100.01 }],
+    });
+    assert.equal(invalidTaxSale.status, 400);
+    assert.equal((await Product.findById(productA._id)).stock, 5);
+
     const sale = await request("/api/transactions/sale", tokenA, {
       customerId: String(customerA._id),
       amountPaidPaise: 10000,
       paymentMethod: "Cash",
-      items: [{ productId: String(productA._id), quantity: 1 }],
+      items: [
+        { productId: String(productA._id), quantity: 1, unitPricePaise: 30000, gstPercent: 18 },
+        { productId: String(productA._id), quantity: 2, unitPricePaise: 10000, gstPercent: 5 },
+        { productId: String(productA._id), quantity: 1, unitPricePaise: 101, gstPercent: 5 },
+      ],
     });
     assert.equal(sale.status, 201);
-    assert.equal((await Product.findById(productA._id)).stock, 4);
-    assert.equal((await Customer.findById(customerA._id)).outstandingPaise, 15000);
+    assert.equal(sale.body.data.amountPaise, 56506);
+    assert.equal((await Product.findById(productA._id)).stock, 1);
+    assert.equal((await Customer.findById(customerA._id)).outstandingPaise, 46506);
+    const invoice = await Invoice.findOne({ shop: shopA._id, transaction: sale.body.data._id });
+    assert.equal(invoice.subtotalPaise, 50101);
+    assert.equal(invoice.gstPaise, 6405);
+    assert.equal(invoice.totalPaise, 56506);
+    assert.deepEqual(invoice.items.map((item) => item.name), ["Product One", "Product One", "Product One"]);
+    assert.deepEqual(invoice.items.map((item) => item.unitPricePaise), [30000, 10000, 101]);
+    assert.deepEqual(invoice.items.map((item) => item.gstPercent), [18, 5, 5]);
+    assert.deepEqual(invoice.items.map((item) => item.gstPaise), [5400, 1000, 5]);
+    assert.deepEqual(invoice.items.map((item) => item.quantity), [1, 2, 1]);
+    assert.deepEqual(invoice.items.map((item) => item.lineTotalPaise), [35400, 21000, 106]);
+    const transactionList = await request("/api/transactions", tokenA);
+    const saleRow = transactionList.body.data.find((item) => item._id === sale.body.data._id);
+    assert.deepEqual(saleRow.items.map((item) => [item.name, item.quantity]), [
+      ["Product One", 1],
+      ["Product One", 2],
+      ["Product One", 1],
+    ]);
+
+    const report = await request("/api/reports/summary", tokenA);
+    assert.equal(report.status, 200);
+    assert.equal(report.body.data.salesPaise, 56506);
+    assert.equal(report.body.data.salesCount, 1);
+    assert.equal(report.body.data.gstCollectedPaise, 6405);
+    assert.equal(report.body.data.grossProfitPaise, 10101);
+    const productPerformance = await request("/api/reports/details?type=product-performance", tokenA);
+    assert.equal(productPerformance.status, 200);
+    assert.deepEqual(productPerformance.body.data.map((item) => [
+      item.name,
+      item.quantitySold,
+      item.salesPaise,
+    ]), [["Product One", 4, 56506]]);
+    assert.deepEqual((await request("/api/reports/details?type=product-performance&from=2001-01-01&to=2001-01-31", tokenA)).body.data, []);
+    const customerOutstanding = await request("/api/reports/details?type=customer-outstanding", tokenA);
+    assert.equal(customerOutstanding.body.data[0].name, "Customer One");
+    assert.equal(customerOutstanding.body.data[0].outstandingPaise, 46506);
+    const inventoryValuation = await request("/api/reports/details?type=inventory-valuation", tokenA);
+    assert.equal(inventoryValuation.body.data[0].inventoryValuePaise, 10000);
+    assert.equal((await request("/api/reports/details?type=product-performance&from=invalid", tokenA)).status, 400);
+
+    const invoiceDate = "2025-03-08T00:00:00.000Z";
+    const edit = await request(`/api/transactions/${sale.body.data._id}`, tokenA, {
+      transactionDate: invoiceDate,
+      description: "Updated bill note",
+    }, "PATCH");
+    assert.equal(edit.status, 200);
+    const updatedInvoice = await Invoice.findOne({ shop: shopA._id, transaction: sale.body.data._id });
+    assert.equal(updatedInvoice.invoiceDate.toISOString(), invoiceDate);
 
     const reversal = await request(`/api/transactions/${sale.body.data._id}/reverse`, tokenA, {});
     assert.equal(reversal.status, 201);
@@ -286,5 +381,163 @@ test("reversals, idempotency, tenant scoping, references, and staff permissions"
     assert.equal((await Customer.findById(customerA._id)).outstandingPaise, 0);
     assert.equal(await Payment.countDocuments({ shop: shopA._id, transaction: sale.body.data._id, status: "Reversed" }), 1);
     assert.equal(await Invoice.countDocuments({ shop: shopA._id, transaction: sale.body.data._id, status: "Reversed" }), 1);
+    const reversedSaleReport = await request("/api/reports/summary", tokenA);
+    assert.equal(reversedSaleReport.body.data.salesPaise, 0);
+    assert.equal(reversedSaleReport.body.data.gstCollectedPaise, 0);
+    assert.equal(reversedSaleReport.body.data.grossProfitPaise, 0);
+    assert.deepEqual((await request("/api/reports/details?type=product-performance", tokenA)).body.data, []);
+  });
+
+  await t.test("records supplier payments in the transaction ledger and restores them on reversal", async () => {
+    const payment = await request("/api/transactions/supplier-payment", tokenA, {
+      supplierId: String(supplierA._id),
+      amountPaise: 10000,
+      paymentMethod: "UPI",
+      description: "Supplier settlement",
+    });
+    assert.equal(payment.status, 201);
+    assert.equal((await Supplier.findById(supplierA._id)).outstandingPaise, 20000);
+    assert.equal(await Payment.countDocuments({
+      shop: shopA._id,
+      transaction: payment.body.data._id,
+      partyType: "Supplier",
+      status: "Completed",
+    }), 1);
+
+    const transactions = await request("/api/transactions", tokenA);
+    const ledgerPayment = transactions.body.data.find((item) => item._id === payment.body.data._id);
+    assert.equal(ledgerPayment.supplier.name, "Supplier One");
+
+    const reversed = await request(`/api/transactions/${payment.body.data._id}/reverse`, tokenA, {});
+    assert.equal(reversed.status, 201);
+    assert.equal((await Supplier.findById(supplierA._id)).outstandingPaise, 30000);
+  });
+
+  await t.test("records supplier bills as purchases and increases inventory", async () => {
+    const purchase = await request("/api/transactions/purchase", tokenA, {
+      supplierId: String(supplierA._id),
+      amountPaidPaise: 5000,
+      paymentMethod: "Cash",
+      items: [{ productId: String(productA._id), quantity: 2 }],
+    });
+    assert.equal(purchase.status, 201);
+    assert.equal(purchase.body.data.amountPaise, 20000);
+    assert.equal(purchase.body.data.amountPaidPaise, 5000);
+    assert.equal((await Product.findById(productA._id)).stock, 7);
+    assert.equal((await Supplier.findById(supplierA._id)).outstandingPaise, 45000);
+    const transactionList = await request("/api/transactions", tokenA);
+    const purchaseRow = transactionList.body.data.find((item) => item._id === purchase.body.data._id);
+    assert.deepEqual(purchaseRow.items.map((item) => [item.name, item.quantity]), [["Product One", 2]]);
+
+    const reversed = await request(`/api/transactions/${purchase.body.data._id}/reverse`, tokenA, {});
+    assert.equal(reversed.status, 201);
+    assert.equal((await Product.findById(productA._id)).stock, 5);
+    assert.equal((await Supplier.findById(supplierA._id)).outstandingPaise, 30000);
+  });
+
+  await t.test("edits products and suppliers and records stock adjustments", async () => {
+    const updatedProduct = await request(`/api/products/${productA._id}`, tokenA, {
+      name: "Product One Updated",
+      sku: "ONE-1",
+      category: "Updated category",
+      purchasePricePaise: 11000,
+      sellingPricePaise: 26000,
+      minimumStock: 2,
+      expiryDate: null,
+      stock: 0,
+    }, "PATCH");
+    assert.equal(updatedProduct.status, 200);
+    assert.equal(updatedProduct.body.data.name, "Product One Updated");
+    assert.equal(updatedProduct.body.data.purchasePricePaise, 11000);
+    assert.equal(updatedProduct.body.data.stock, 5);
+    assert.equal((await request(`/api/products/${productB._id}`, tokenA, {
+      name: "Cross-shop product",
+      sku: "TWO-1",
+      purchasePricePaise: 10000,
+      sellingPricePaise: 25000,
+    }, "PATCH")).status, 404);
+    assert.equal((await request(`/api/products/${productA._id}`, staffToken, {
+      name: "Unauthorized edit",
+      sku: "ONE-1",
+      purchasePricePaise: 11000,
+      sellingPricePaise: 26000,
+    }, "PATCH")).status, 403);
+
+    const adjustment = await request(`/api/products/${productA._id}/adjust`, tokenA, {
+      quantity: 3,
+      reason: "Stock count correction",
+    });
+    assert.equal(adjustment.status, 200);
+    assert.equal(adjustment.body.data.stock, 8);
+    const movement = await StockMovement.findOne({
+      shop: shopA._id,
+      product: productA._id,
+      type: "Adjustment",
+      reason: "Stock count correction",
+    });
+    assert.equal(movement.quantity, 3);
+    assert.equal(movement.balanceAfter, 8);
+    assert.equal((await request(`/api/products/${productA._id}/adjust`, tokenA, {
+      quantity: -9,
+      reason: "Invalid removal",
+    })).status, 422);
+    assert.equal((await request(`/api/products/${productA._id}/adjust`, tokenA, {
+      quantity: 0,
+    })).status, 400);
+    assert.equal((await Product.findById(productA._id)).stock, 8);
+    const stockRestored = await request(`/api/products/${productA._id}/adjust`, tokenA, {
+      quantity: -3,
+      reason: "Restore test stock",
+    });
+    assert.equal(stockRestored.body.data.stock, 5);
+
+    const updatedSupplier = await request(`/api/suppliers/${supplierA._id}`, tokenA, {
+      name: "Supplier One Updated",
+      phone: "9876543210",
+      email: "supplier@example.test",
+      address: "Updated address",
+      outstandingPaise: 0,
+    }, "PATCH");
+    assert.equal(updatedSupplier.status, 200);
+    assert.equal(updatedSupplier.body.data.name, "Supplier One Updated");
+    assert.equal(updatedSupplier.body.data.outstandingPaise, 30000);
+    assert.equal((await request(`/api/suppliers/${supplierA._id}`, tokenB, {
+      name: "Cross-shop supplier",
+      phone: "",
+      email: "",
+      address: "",
+    }, "PATCH")).status, 404);
+    assert.equal((await request(`/api/suppliers/${supplierA._id}`, staffToken, {
+      name: "Unauthorized supplier edit",
+      phone: "",
+      email: "",
+      address: "",
+    }, "PATCH")).status, 403);
+  });
+
+  await t.test("persists owner shop settings and restricts access", async () => {
+    const current = await request("/api/shops/current", tokenA);
+    assert.equal(current.status, 200);
+    assert.equal(current.body.data.name, "One Test Shop");
+
+    const updated = await request("/api/shops/current", tokenA, {
+      name: "One Updated Shop",
+      businessType: "wholesaler",
+      phone: "9876543210",
+      email: "owner@example.test",
+      address: "Updated business address",
+    }, "PATCH");
+    assert.equal(updated.status, 200);
+    assert.equal(updated.body.data.businessType, "wholesaler");
+    assert.equal((await Shop.findById(shopA._id)).address, "Updated business address");
+    assert.equal((await request("/api/shops/current", staffToken)).status, 403);
+    assert.equal((await request("/api/shops/current", tokenA, {
+      name: "",
+      businessType: "invalid",
+      phone: "",
+      email: "not-an-email",
+      address: "",
+    }, "PATCH")).status, 400);
+    assert.equal((await Shop.findById(shopA._id)).name, "One Updated Shop");
   });
 });

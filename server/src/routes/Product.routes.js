@@ -17,6 +17,7 @@ const productSchema = z.object({
   minimumStock: z.number().int().nonnegative().optional().default(0),
   expiryDate: z.string().datetime({ offset: true }).optional().nullable(),
 });
+const productUpdateSchema = productSchema.omit({ stock: true });
 
 router.get("/", async (req, res, next) => {
   try {
@@ -55,32 +56,59 @@ router.post("/", requireRole("Owner", "Manager"), async (req, res, next) => {
   }
 });
 
-router.post("/:id/adjust", requireRole("Owner", "Manager"), async (req, res, next) => {
-  const parsed = z.object({
-    quantity: z.number().int(),
-    reason: z.string().trim().max(300).optional().default("Stock adjustment"),
-  }).safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ success: false, message: "Invalid stock adjustment.", errors: parsed.error.flatten() });
+router.patch("/:id", requireRole("Owner", "Manager"), async (req, res, next) => {
+  const parsed = productUpdateSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Invalid product.", errors: parsed.error.flatten() });
   try {
-    const product = await Product.findOne({ _id: req.params.id, shop: req.shopId });
+    const update = { ...parsed.data };
+    if (update.expiryDate !== undefined) {
+      update.expiryDate = update.expiryDate ? new Date(update.expiryDate) : null;
+    }
+    const product = await Product.findOneAndUpdate(
+      { _id: req.params.id, shop: req.shopId, active: true },
+      update,
+      { returnDocument: "after", runValidators: true },
+    );
     if (!product) return res.status(404).json({ success: false, message: "Product not found." });
-    const nextStock = product.stock + parsed.data.quantity;
-    if (nextStock < 0) return res.status(422).json({ success: false, message: "Adjustment would produce negative stock." });
-    product.stock = nextStock;
-    await product.save();
-    await StockMovement.create({
-      shop: req.shopId,
-      product: product._id,
-      type: "Adjustment",
-      quantity: parsed.data.quantity,
-      balanceAfter: product.stock,
-      unitCostPaise: product.purchasePricePaise,
-      reason: parsed.data.reason,
-      createdBy: req.userId,
-    });
     return res.json({ success: true, data: product });
   } catch (error) {
     return next(error);
+  }
+});
+
+router.post("/:id/adjust", requireRole("Owner", "Manager"), async (req, res, next) => {
+  const parsed = z.object({
+    quantity: z.number().int().min(-1000000000).max(1000000000).refine((quantity) => quantity !== 0),
+    reason: z.string().trim().max(300).optional().default("Stock adjustment"),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Invalid stock adjustment.", errors: parsed.error.flatten() });
+  const session = await Product.startSession();
+  try {
+    let product;
+    await session.withTransaction(async () => {
+      product = await Product.findOne({ _id: req.params.id, shop: req.shopId, active: true }).session(session);
+      if (!product) throw Object.assign(new Error("Product not found."), { statusCode: 404 });
+      const nextStock = product.stock + parsed.data.quantity;
+      if (nextStock < 0) throw Object.assign(new Error("Adjustment would produce negative stock."), { statusCode: 422 });
+      product.stock = nextStock;
+      await product.save({ session });
+      await StockMovement.create([{
+        shop: req.shopId,
+        product: product._id,
+        type: "Adjustment",
+        quantity: parsed.data.quantity,
+        balanceAfter: product.stock,
+        unitCostPaise: product.purchasePricePaise,
+        reason: parsed.data.reason,
+        createdBy: req.userId,
+      }], { session });
+    });
+    return res.json({ success: true, data: product });
+  } catch (error) {
+    if (error?.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
+    return next(error);
+  } finally {
+    await session.endSession();
   }
 });
 

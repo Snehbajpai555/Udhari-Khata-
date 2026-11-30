@@ -1,33 +1,101 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import AppLayout from '../Components/AppLayout'
 import PageHeader from '../Components/PageHeader'
 import Toast from '../Components/Toast'
+import { apiGet, apiPatch } from '../api/client'
+import { useAuth } from '../contexts/auth-context.js'
+
+const businessTypes = [
+  ['manufacturer', 'Manufacturer'],
+  ['retailer', 'Retailer'],
+  ['wholesaler', 'Wholesaler'],
+  ['affiliate', 'Affiliate'],
+  ['service', 'Service business'],
+  ['other', 'Other'],
+]
 
 export default function Settings() {
-  const [shopName, setShopName] = useState('My Business')
-  const [language, setLanguage] = useState('English')
-  const [notifications, setNotifications] = useState(true)
+  const { updateShop } = useAuth()
+  const [profile, setProfile] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [saving, setSaving] = useState(false)
   const [toast, setToast] = useState('')
 
-  const save = (event) => {
+  const setSavedProfile = (shop) => {
+    setProfile({
+      name: shop.name || '',
+      businessType: shop.businessType || 'retailer',
+      phone: shop.phone || '',
+      email: shop.email || '',
+      address: shop.address || '',
+    })
+  }
+
+  const loadProfile = async () => {
+    setLoading(true)
+    setLoadError('')
+    try {
+      const result = await apiGet('/api/shops/current')
+      setSavedProfile(result.data)
+    } catch (error) {
+      setLoadError(error.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    let active = true
+    apiGet('/api/shops/current')
+      .then((result) => { if (active) setSavedProfile(result.data) })
+      .catch((error) => { if (active) setLoadError(error.message) })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [])
+
+  const save = async (event) => {
     event.preventDefault()
-    setToast('Settings saved locally.')
+    setSaving(true)
+    try {
+      const result = await apiPatch('/api/shops/current', profile)
+      setProfile({
+        name: result.data.name,
+        businessType: result.data.businessType,
+        phone: result.data.phone || '',
+        email: result.data.email || '',
+        address: result.data.address || '',
+      })
+      updateShop(result.data)
+      setToast('Shop information saved.')
+    } catch (error) {
+      setToast(error.message)
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
-    <AppLayout title="Settings" subtitle="Shop information and account preferences" shopName={shopName}>
+    <AppLayout title="Settings" subtitle="Manage your shop profile">
       <div className="space-y-6">
-        <PageHeader eyebrow="Administration" title="Settings" description="Manage shop preferences and account controls." />
-        <form onSubmit={save} className="grid gap-6 lg:grid-cols-[220px_1fr]">
-          <aside className="rounded-xl border border-slate-200 bg-white p-3">
-            {['Shop information', 'Business preferences', 'Staff', 'Notifications', 'Security', 'Backup'].map((item, index) => <button key={item} type="button" className={`mb-1 w-full rounded-lg px-3 py-2.5 text-left text-sm font-semibold ${index === 0 ? 'bg-[#E9F5F3] text-[#159A8A]' : 'text-slate-600 hover:bg-slate-50'}`}>{item}</button>)}
-          </aside>
-          <div className="space-y-6">
-            <section className="rounded-xl border border-slate-200 bg-white p-5"><h2 className="font-bold text-[#172B4D]">Shop information</h2><div className="mt-5 grid gap-4 sm:grid-cols-2"><label className="text-sm font-semibold text-slate-700">Shop name<input required value={shopName} onChange={(event) => setShopName(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label><label className="text-sm font-semibold text-slate-700">Owner phone<input type="tel" defaultValue="+91 98765 43210" className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label><label className="sm:col-span-2 text-sm font-semibold text-slate-700">Shop address<textarea rows="3" defaultValue="" placeholder="Add the business address" className="mt-1.5 w-full resize-none rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label></div></section>
-            <section className="rounded-xl border border-slate-200 bg-white p-5"><h2 className="font-bold text-[#172B4D]">Preferences</h2><div className="mt-5 grid gap-4 sm:grid-cols-2"><label className="text-sm font-semibold text-slate-700">Language<select value={language} onChange={(event) => setLanguage(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal"><option>English</option><option>Hindi</option></select></label><label className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-3 text-sm font-semibold text-slate-700">Payment reminders<input type="checkbox" checked={notifications} onChange={(event) => setNotifications(event.target.checked)} className="h-4 w-4 accent-[#159A8A]" /></label></div></section>
-            <div className="flex justify-end"><button type="submit" className="rounded-lg bg-[#172B4D] px-5 py-2.5 text-sm font-bold text-white">Save settings</button></div>
+        <PageHeader eyebrow="Administration" title="Shop settings" description="Update the shop details used across your account." />
+        {loading ? <div className="rounded-xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500">Loading shop settings…</div> : loadError ? (
+          <div role="alert" className="rounded-xl border border-red-200 bg-white p-8 text-center">
+            <p className="font-semibold text-red-600">{loadError}</p>
+            <button type="button" onClick={loadProfile} className="mt-3 text-sm font-bold text-[#159A8A]">Try again</button>
           </div>
-        </form>
+        ) : profile && <form onSubmit={save} className="max-w-3xl rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+          <h2 className="font-bold text-[#172B4D]">Shop information</h2>
+          <p className="mt-1 text-sm text-slate-500">These details are saved to this shop and shared with its authorized users.</p>
+          <div className="mt-5 grid gap-4 sm:grid-cols-2">
+            <label className="text-sm font-semibold text-slate-700">Shop name<input required maxLength="120" value={profile.name} onChange={(event) => setProfile({ ...profile, name: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+            <label className="text-sm font-semibold text-slate-700">Business type<select value={profile.businessType} onChange={(event) => setProfile({ ...profile, businessType: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal">{businessTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+            <label className="text-sm font-semibold text-slate-700">Business phone<input type="tel" maxLength="20" value={profile.phone} onChange={(event) => setProfile({ ...profile, phone: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+            <label className="text-sm font-semibold text-slate-700">Business email<input type="email" value={profile.email} onChange={(event) => setProfile({ ...profile, email: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+            <label className="sm:col-span-2 text-sm font-semibold text-slate-700">Business address<textarea rows="3" maxLength="300" value={profile.address} onChange={(event) => setProfile({ ...profile, address: event.target.value })} className="mt-1.5 w-full resize-none rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+          </div>
+          <div className="mt-6 flex justify-end"><button type="submit" disabled={saving} className="rounded-lg bg-[#172B4D] px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50">{saving ? 'Saving…' : 'Save shop details'}</button></div>
+        </form>}
       </div>
       <Toast message={toast} />
     </AppLayout>

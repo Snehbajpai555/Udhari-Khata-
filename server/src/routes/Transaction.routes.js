@@ -1,6 +1,8 @@
 import express from "express";
 import { z } from "zod";
 import Transaction from "../models/Transaction.js";
+import Invoice from "../models/Invoice.js";
+import StockMovement from "../models/StockMovement.js";
 import { requireAuth, requireShop, requireRole, requirePermission } from "../middlewares/auth.js";
 import {
   createCredit,
@@ -9,6 +11,7 @@ import {
   createPurchase,
   createExpense,
   createSupplierPayment,
+  updateTransactionMetadata,
   reverseTransaction,
 } from "../services/ledgerService.js";
 
@@ -19,6 +22,12 @@ const paise = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const paymentMethod = z.enum(["Cash", "UPI", "Bank", "Cheque", "Credit"]);
 const receiptMethod = z.enum(["Cash", "UPI", "Bank", "Cheque"]);
 const idempotencyKeySchema = z.string().trim().min(1).max(120).optional();
+const saleItemSchema = z.object({
+  productId: z.string().min(1),
+  quantity: z.number().int().min(1).max(1000000),
+  unitPricePaise: paise.optional(),
+  gstPercent: z.number().min(0).max(100).multipleOf(0.01).optional().default(0),
+});
 
 function getIdempotencyKey(req, res) {
   const parsed = idempotencyKeySchema.safeParse(req.headers["idempotency-key"]);
@@ -50,7 +59,53 @@ router.get("/", async (req, res, next) => {
       Transaction.find(query).populate("customer supplier").sort({ transactionDate: -1 }).skip((page - 1) * limit).limit(limit).lean(),
       Transaction.countDocuments(query),
     ]);
-    return res.json({ success: true, data: items, pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
+    const detailTransactionIds = [
+      ...items.map((item) => item._id),
+      ...items.filter((item) => item.type === "Reversal" && item.reversalOf).map((item) => item.reversalOf),
+    ];
+    const [invoices, purchaseMovements] = await Promise.all([
+      Invoice.find({ shop: req.shopId, transaction: { $in: detailTransactionIds } })
+        .select("transaction items")
+        .populate("items.product", "name")
+        .lean(),
+      StockMovement.find({
+        shop: req.shopId,
+        transaction: { $in: detailTransactionIds },
+        type: "Purchase",
+      })
+        .select("transaction product quantity")
+        .populate("product", "name")
+        .lean(),
+    ]);
+    const invoiceItemsByTransaction = new Map(invoices.map((invoice) => [
+      String(invoice.transaction),
+      invoice.items.map((item) => ({
+        name: item.name || item.product?.name || "Item",
+        quantity: item.quantity,
+      })),
+    ]));
+    const purchaseItemsByTransaction = new Map();
+    for (const movement of purchaseMovements) {
+      const key = String(movement.transaction);
+      const transactionItems = purchaseItemsByTransaction.get(key) || [];
+      transactionItems.push({
+        name: movement.product?.name || "Item",
+        quantity: movement.quantity,
+      });
+      purchaseItemsByTransaction.set(key, transactionItems);
+    }
+    const data = items.map((item) => {
+      const detailTransactionId = String(
+        item.type === "Reversal" && item.reversalOf ? item.reversalOf : item._id,
+      );
+      return {
+        ...item,
+        items: invoiceItemsByTransaction.get(detailTransactionId)
+          || purchaseItemsByTransaction.get(detailTransactionId)
+          || [],
+      };
+    });
+    return res.json({ success: true, data, pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
   } catch (error) {
     return next(error);
   }
@@ -113,7 +168,7 @@ router.post("/sale", requireRole("Owner", "Manager", "Staff"), async (req, res, 
     customerId: z.string().optional(),
     amountPaidPaise: paise,
     paymentMethod: paymentMethod.optional(),
-    items: z.array(z.object({ productId: z.string().min(1), quantity: z.number().int().min(1).max(1000000) })).min(1),
+    items: z.array(saleItemSchema).min(1).max(100),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ success: false, message: "Invalid sale.", errors: parsed.error.flatten() });
@@ -204,6 +259,26 @@ router.post("/supplier-payment", requireRole("Owner", "Manager"), async (req, re
       ...parsed.data,
     });
     return res.status(201).json({ success: true, data });
+  } catch (error) {
+    return handleError(res, next, error);
+  }
+});
+
+router.patch("/:id", requireRole("Owner", "Manager"), async (req, res, next) => {
+  const parsed = z.object({
+    transactionDate: z.string().datetime({ offset: true }),
+    description: z.string().trim().max(300),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Only a valid date and description can be edited.", errors: parsed.error.flatten() });
+  try {
+    const data = await updateTransactionMetadata({
+      shopId: req.shopId,
+      actorId: req.userId,
+      transactionId: req.params.id,
+      ipAddress: req.ip,
+      ...parsed.data,
+    });
+    return res.json({ success: true, data });
   } catch (error) {
     return handleError(res, next, error);
   }

@@ -11,9 +11,7 @@ import {
   ReceiptText,
   Settings,
   ShoppingBag,
-  Truck,
   Users,
-  WalletCards,
   X,
 } from 'lucide-react'
 import { useLocation, useNavigate } from 'react-router-dom'
@@ -26,13 +24,13 @@ const navigation = [
     icon: LayoutDashboard,
   },
   {
-    label: 'Transactions',
+    label: 'Sales & transactions',
     path: '/transactions',
-    icon: WalletCards,
+    icon: ReceiptText,
   },
   {
-    label: 'Customers',
-    path: '/customers',
+    label: 'Parties',
+    path: '/parties',
     icon: Users,
   },
   {
@@ -41,19 +39,9 @@ const navigation = [
     icon: Package,
   },
   {
-    label: 'Billing',
-    path: '/billing',
-    icon: ReceiptText,
-  },
-  {
     label: 'Cashbook',
     path: '/cashbook',
     icon: CircleDollarSign,
-  },
-  {
-    label: 'Suppliers',
-    path: '/suppliers',
-    icon: Truck,
   },
   {
     label: 'Reports',
