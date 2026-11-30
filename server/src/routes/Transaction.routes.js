@@ -133,6 +133,24 @@ router.get("/", async (req, res, next) => {
       const detailTransactionId = String(
         item.type === "Reversal" && item.reversalOf ? item.reversalOf : item._id,
       );
+      const storedPurchaseItems = item.type === "Purchase" && item.items?.length
+        ? item.items.map((purchaseItem) => {
+          const fallback = (purchaseItemsByTransaction.get(detailTransactionId) || [])
+            .find((entry) => entry.productId === String(purchaseItem.product));
+          return {
+            lineIndex: null,
+            productId: String(purchaseItem.product),
+            name: purchaseItem.name || fallback?.name || "Item",
+            quantity: purchaseItem.quantity,
+            returnableQuantity: fallback?.returnableQuantity ?? purchaseItem.quantity,
+            returnedQuantity: purchaseItem.quantity - (fallback?.returnableQuantity ?? purchaseItem.quantity),
+            unitPricePaise: purchaseItem.unitPricePaise || 0,
+            gstPercent: purchaseItem.gstPercent || 0,
+            gstPaise: purchaseItem.gstPaise || 0,
+            lineTotalPaise: purchaseItem.lineTotalPaise || 0,
+          };
+        })
+        : null;
       return {
         ...item,
         supplierName: item.supplierName || item.supplier?.name || "",
@@ -140,6 +158,7 @@ router.get("/", async (req, res, next) => {
         items: returnItemsByTransaction.get(detailTransactionId)?.length
           ? returnItemsByTransaction.get(detailTransactionId)
           : invoiceItemsByTransaction.get(detailTransactionId)
+          || storedPurchaseItems
           || purchaseItemsByTransaction.get(detailTransactionId)
           || item.items
           || [],
@@ -237,7 +256,11 @@ router.post("/purchase", requireRole("Owner", "Manager"), async (req, res, next)
     supplierId: z.string().min(1),
     amountPaidPaise: paise,
     paymentMethod: paymentMethod.optional(),
-    items: z.array(z.object({ productId: z.string().min(1), quantity: z.number().int().min(1).max(1000000) })).min(1),
+    items: z.array(z.object({
+      productId: z.string().min(1),
+      quantity: z.number().int().min(1).max(1000000),
+      gstPercent: z.number().min(0).max(100).multipleOf(0.01).optional().default(0),
+    })).min(1).max(100),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ success: false, message: "Invalid purchase.", errors: parsed.error.flatten() });
@@ -312,8 +335,14 @@ router.patch("/:id", requireRole("Owner", "Manager"), async (req, res, next) => 
   const parsed = z.object({
     transactionDate: z.string().datetime({ offset: true }),
     description: z.string().trim().max(300),
+    items: z.array(z.object({
+      productId: z.string().regex(/^[a-f\d]{24}$/i),
+      quantity: z.number().int().min(1).max(1000000),
+      unitPricePaise: paise,
+      gstPercent: z.number().min(0).max(100).multipleOf(0.01).default(0),
+    })).min(1).max(100).optional(),
   }).safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ success: false, message: "Only a valid date and description can be edited.", errors: parsed.error.flatten() });
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Enter a valid date, description, and bill items.", errors: parsed.error.flatten() });
   try {
     const data = await updateTransactionMetadata({
       shopId: req.shopId,

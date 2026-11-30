@@ -483,21 +483,63 @@ test("reversals, idempotency, tenant scoping, references, and staff permissions"
       supplierId: String(supplierA._id),
       amountPaidPaise: 5000,
       paymentMethod: "Cash",
-      items: [{ productId: String(productA._id), quantity: 2 }],
+      items: [{ productId: String(productA._id), quantity: 2, gstPercent: 18 }],
     });
     assert.equal(purchase.status, 201);
-    assert.equal(purchase.body.data.amountPaise, 20000);
+    assert.equal(purchase.body.data.amountPaise, 23600);
     assert.equal(purchase.body.data.amountPaidPaise, 5000);
+    assert.equal(purchase.body.data.gstPaise, 3600);
     assert.equal((await Product.findById(productA._id)).stock, 7);
-    assert.equal((await Supplier.findById(supplierA._id)).outstandingPaise, 45000);
+    assert.equal((await Supplier.findById(supplierA._id)).outstandingPaise, 48600);
     const transactionList = await request("/api/transactions", tokenA);
     const purchaseRow = transactionList.body.data.find((item) => item._id === purchase.body.data._id);
     assert.deepEqual(purchaseRow.items.map((item) => [item.name, item.quantity]), [["Product One", 2]]);
+
+    const editedPurchase = await request(`/api/transactions/${purchase.body.data._id}`, tokenA, {
+      transactionDate: purchase.body.data.transactionDate,
+      description: "Updated supplier purchase",
+      items: [{
+        productId: String(productA._id),
+        quantity: 3,
+        unitPricePaise: 12000,
+        gstPercent: 5,
+      }],
+    }, "PATCH");
+    assert.equal(editedPurchase.status, 200);
+    assert.equal(editedPurchase.body.data.amountPaise, 37800);
+    assert.equal(editedPurchase.body.data.gstPaise, 1800);
+    assert.equal((await Product.findById(productA._id)).stock, 8);
+    assert.equal((await Supplier.findById(supplierA._id)).outstandingPaise, 62800);
 
     const reversed = await request(`/api/transactions/${purchase.body.data._id}/reverse`, tokenA, {});
     assert.equal(reversed.status, 201);
     assert.equal((await Product.findById(productA._id)).stock, 5);
     assert.equal((await Supplier.findById(supplierA._id)).outstandingPaise, 30000);
+
+    const sale = await request("/api/transactions/sale", tokenA, {
+      customerId: String(customerA._id),
+      amountPaidPaise: 0,
+      paymentMethod: "Credit",
+      items: [{ productId: String(productA._id), quantity: 1 }],
+    });
+    const editedSale = await request(`/api/transactions/${sale.body.data._id}`, tokenA, {
+      transactionDate: sale.body.data.transactionDate,
+      description: "Updated customer bill",
+      items: [{
+        productId: String(productA._id),
+        quantity: 2,
+        unitPricePaise: 20000,
+        gstPercent: 5,
+      }],
+    }, "PATCH");
+    assert.equal(editedSale.status, 200);
+    assert.equal(editedSale.body.data.amountPaise, 42000);
+    assert.equal(editedSale.body.data.gstPaise, 2000);
+    assert.equal((await Product.findById(productA._id)).stock, 3);
+    assert.equal((await Customer.findById(customerA._id)).outstandingPaise, 42000);
+    assert.equal((await request(`/api/transactions/${sale.body.data._id}/reverse`, tokenA, {})).status, 201);
+    assert.equal((await Product.findById(productA._id)).stock, 5);
+    assert.equal((await Customer.findById(customerA._id)).outstandingPaise, 0);
   });
 
   await t.test("edits products and suppliers and records stock adjustments", async () => {

@@ -190,10 +190,12 @@ router.get("/summary", async (req, res, next) => {
       if (transaction.type === "Purchase") {
         totals.purchasesPaise += transaction.amountPaise;
         totals.paidToSuppliersPaise += transaction.amountPaidPaise || 0;
+        totals.gstPaidPaise += transaction.gstPaise || 0;
       }
       if (transaction.type === "Purchase Return") {
         totals.purchasesPaise -= transaction.amountPaise;
         totals.paidToSuppliersPaise -= transaction.amountPaidPaise || 0;
+        totals.gstPaidPaise -= transaction.gstPaise || 0;
       }
       if (transaction.type === "Supplier Payment") totals.paidToSuppliersPaise += transaction.amountPaise;
       if (transaction.type === "Reversal") {
@@ -201,7 +203,7 @@ router.get("/summary", async (req, res, next) => {
         if (reversed?.type === "Sales Return") totals.receivedPaise += reversed.amountPaidPaise || 0;
       }
       return totals;
-    }, { salesPaise: 0, salesCount: 0, ledgerCreditPaise: 0, receivedPaise: 0, expensesPaise: 0, purchasesPaise: 0, paidToSuppliersPaise: 0 });
+    }, { salesPaise: 0, salesCount: 0, ledgerCreditPaise: 0, receivedPaise: 0, expensesPaise: 0, purchasesPaise: 0, paidToSuppliersPaise: 0, gstPaidPaise: 0 });
 
     const cogsPaise = movements.reduce((total, movement) => {
       if (!movement.transaction || movement.transaction.status !== "Completed") return total;

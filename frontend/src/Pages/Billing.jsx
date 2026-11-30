@@ -4,6 +4,7 @@ import PageHeader from '../Components/PageHeader'
 import MetricCard from '../Components/MetricCard'
 import Toast from '../Components/Toast'
 import { apiGet, apiPost } from '../api/client'
+import { useAuth } from '../contexts/auth-context.js'
 
 const money = (paise) => `₹ ${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const calculateGstPaise = (taxablePaise, gstPercent) => {
@@ -23,15 +24,19 @@ const emptyInvoiceItem = (products) => {
 const emptyPurchaseItem = (products) => ({
   productId: products[0]?._id || '',
   quantity: '1',
+  gstPercent: '0',
 })
 
 export function BillingPanel({ onTransactionChanged }) {
+  const { session } = useAuth()
+  const shopName = session?.shop?.name || session?.user?.businessName || 'My Business'
   const [invoices, setInvoices] = useState([])
   const [customers, setCustomers] = useState([])
   const [products, setProducts] = useState([])
   const [suppliers, setSuppliers] = useState([])
   const [search, setSearch] = useState('')
   const [draftOpen, setDraftOpen] = useState(false)
+  const [newProductDialog, setNewProductDialog] = useState(null)
   const [selectedInvoice, setSelectedInvoice] = useState(null)
   const [billType, setBillType] = useState('Customer')
   const [customerId, setCustomerId] = useState('')
@@ -45,6 +50,12 @@ export function BillingPanel({ onTransactionChanged }) {
   const [loadError, setLoadError] = useState('')
   const [saving, setSaving] = useState(false)
   const [toast, setToast] = useState('')
+  const existingCategories = [...new Map(
+    products
+      .map((product) => product.category?.trim())
+      .filter(Boolean)
+      .map((category) => [category.toLowerCase(), category]),
+  ).values()]
 
   const loadData = async () => {
     setLoadError('')
@@ -114,14 +125,108 @@ export function BillingPanel({ onTransactionChanged }) {
       totalPaise: totals.totalPaise + taxablePaise + gstPaise,
     }
   }, { subtotalPaise: 0, gstPaise: 0, totalPaise: 0 }), [invoiceItems])
-  const purchaseTotalPaise = purchaseItems.reduce((total, item) => {
+  const purchaseTotals = purchaseItems.reduce((totals, item) => {
     const product = products.find((entry) => entry._id === item.productId)
     const quantity = Number(item.quantity)
-    if (!product || !Number.isInteger(quantity) || quantity <= 0) return total
-    return total + product.purchasePricePaise * quantity
-  }, 0)
+    const gstPercent = Number(item.gstPercent)
+    if (!product || !Number.isInteger(quantity) || quantity <= 0 || !Number.isFinite(gstPercent)) return totals
+    const taxablePaise = product.purchasePricePaise * quantity
+    const gstPaise = calculateGstPaise(taxablePaise, gstPercent)
+    return {
+      subtotalPaise: totals.subtotalPaise + taxablePaise,
+      gstPaise: totals.gstPaise + gstPaise,
+      totalPaise: totals.totalPaise + taxablePaise + gstPaise,
+    }
+  }, { subtotalPaise: 0, gstPaise: 0, totalPaise: 0 })
+  const purchaseTotalPaise = purchaseTotals.totalPaise
   const selectedCustomer = customers.find((customer) => customer._id === customerId)
   const selectedSupplier = suppliers.find((supplier) => supplier._id === supplierId)
+
+  const openNewProduct = () => setNewProductDialog({
+    name: '',
+    sku: '',
+    category: '',
+    purchasePrice: '',
+    sellingPrice: '',
+    stock: '',
+    minimumStock: '0',
+    expiry: '',
+  })
+
+  const createInventoryProduct = async (event) => {
+    event.preventDefault()
+    const purchasePricePaise = Math.round(Number(newProductDialog.purchasePrice) * 100)
+    const sellingPricePaise = Math.round(Number(newProductDialog.sellingPrice) * 100)
+    const stock = billType === 'Customer' ? Number(newProductDialog.stock) : 0
+    const minimumStock = Number(newProductDialog.minimumStock || 0)
+    if (
+      !newProductDialog.name.trim() ||
+      !newProductDialog.sku.trim() ||
+      !Number.isSafeInteger(purchasePricePaise) ||
+      purchasePricePaise < 0 ||
+      !Number.isSafeInteger(sellingPricePaise) ||
+      sellingPricePaise < 0 ||
+      !Number.isSafeInteger(stock) ||
+      stock < (billType === 'Customer' ? 1 : 0) ||
+      !Number.isSafeInteger(minimumStock) ||
+      minimumStock < 0
+    ) {
+      setToast(billType === 'Customer'
+        ? 'Enter a name, SKU, valid prices, and opening stock of at least one.'
+        : 'Enter a name, SKU, and valid purchase and selling prices.')
+      return
+    }
+
+    const enteredCategory = newProductDialog.category.trim()
+    const category = existingCategories.find(
+      (existing) => existing.toLowerCase() === enteredCategory.toLowerCase(),
+    ) || enteredCategory || 'General'
+    setSaving(true)
+    try {
+      const result = await apiPost('/api/products', {
+        name: newProductDialog.name.trim(),
+        sku: newProductDialog.sku.trim().toUpperCase(),
+        category,
+        purchasePricePaise,
+        sellingPricePaise,
+        stock,
+        minimumStock,
+        expiryDate: newProductDialog.expiry
+          ? new Date(`${newProductDialog.expiry}T00:00:00.000Z`).toISOString()
+          : null,
+      })
+      const product = result.data
+      setProducts((current) => [...current, product])
+      if (billType === 'Customer') {
+        const newLine = {
+          productId: product._id,
+          quantity: '1',
+          unitPrice: (product.sellingPricePaise / 100).toFixed(2),
+          gstPercent: '0',
+        }
+        setInvoiceItems((current) => {
+          const blankIndex = current.findIndex((item) => !item.productId)
+          return blankIndex < 0
+            ? [...current, newLine]
+            : current.map((item, index) => index === blankIndex ? newLine : item)
+        })
+      } else {
+        const newLine = { productId: product._id, quantity: '1', gstPercent: '0' }
+        setPurchaseItems((current) => {
+          const blankIndex = current.findIndex((item) => !item.productId)
+          return blankIndex < 0
+            ? [...current, newLine]
+            : current.map((item, index) => index === blankIndex ? newLine : item)
+        })
+      }
+      setNewProductDialog(null)
+      setToast('Inventory item created and added to this bill.')
+    } catch (error) {
+      setToast(error.message)
+    } finally {
+      setSaving(false)
+    }
+  }
 
   const updateInvoiceItem = (index, changes) => {
     setInvoiceItems((current) => current.map((item, itemIndex) => {
@@ -190,9 +295,14 @@ export function BillingPanel({ onTransactionChanged }) {
       return
     }
     if (!purchaseItems.length || purchaseItems.some((item) =>
-      !item.productId || !Number.isInteger(Number(item.quantity)) || Number(item.quantity) < 1
+      !item.productId ||
+      !Number.isInteger(Number(item.quantity)) ||
+      Number(item.quantity) < 1 ||
+      !Number.isFinite(Number(item.gstPercent)) ||
+      Number(item.gstPercent) < 0 ||
+      Number(item.gstPercent) > 100
     )) {
-      setToast('Choose an item and enter a valid quantity for every purchase line.')
+      setToast('Choose an item and enter a valid quantity and GST rate for every purchase line.')
       return
     }
     const amountPaidPaise = Math.round(Number(purchasePaidAmount) * 100)
@@ -209,6 +319,7 @@ export function BillingPanel({ onTransactionChanged }) {
         items: purchaseItems.map((item) => ({
           productId: item.productId,
           quantity: Number(item.quantity),
+          gstPercent: Number(item.gstPercent),
         })),
       }, { headers: { 'Idempotency-Key': crypto.randomUUID() } })
       setDraftOpen(false)
@@ -228,7 +339,7 @@ export function BillingPanel({ onTransactionChanged }) {
   return (
     <>
       <div className="space-y-6">
-        <PageHeader eyebrow="Billing" title="Customer & supplier bills" description="Create customer sales invoices or record supplier purchase bills. Supplier bills increase inventory and update the supplier balance." actions={<button type="button" onClick={() => setDraftOpen(true)} disabled={!products.length} className="inline-flex items-center gap-2 rounded-lg bg-[#172B4D] px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"><Plus size={16} /> Create bill</button>} />
+        <PageHeader eyebrow="Billing" title="Customer & supplier bills" description="Create customer sales invoices or record supplier purchase bills. Supplier bills increase inventory and update the supplier balance." actions={<button type="button" onClick={() => setDraftOpen(true)} className="inline-flex items-center gap-2 rounded-lg bg-[#172B4D] px-4 py-2.5 text-sm font-bold text-white"><Plus size={16} /> Create bill</button>} />
         <section className="grid gap-4 sm:grid-cols-3">
           <MetricCard label="Invoice value" value={money(invoices.reduce((sum, item) => sum + item.totalPaise - (item.returnedPaise || 0), 0))} caption="After recorded returns" />
           <MetricCard label="Collected" value={money(invoices.reduce((sum, item) => sum + item.amountPaidPaise, 0))} caption="Received" />
@@ -264,7 +375,10 @@ export function BillingPanel({ onTransactionChanged }) {
                 <p className="text-xs text-slate-500 sm:col-span-5">Taxable {money(taxablePaise)} · GST {money(gstPaise)} · Line total {money(taxablePaise + gstPaise)}</p>
               </div>
             })}
-            <button type="button" onClick={() => setInvoiceItems((current) => [...current, emptyInvoiceItem(products)])} disabled={!products.some((product) => product.stock > 0)} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-bold text-slate-700 disabled:opacity-50"><Plus size={15} /> Add item</button>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => setInvoiceItems((current) => [...current, emptyInvoiceItem(products)])} disabled={!products.some((product) => product.stock > 0)} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-bold text-slate-700 disabled:opacity-50"><Plus size={15} /> Add bill line</button>
+              <button type="button" onClick={openNewProduct} className="inline-flex items-center gap-2 rounded-lg border border-[#159A8A] px-3 py-2 text-sm font-bold text-[#11796E]"><Plus size={15} /> Add inventory item</button>
+            </div>
           </div>
           <div className="mt-5 ml-auto max-w-sm space-y-2 rounded-lg bg-slate-50 p-4 text-sm">
             <div className="flex justify-between"><span className="text-slate-600">Subtotal</span><strong>{money(invoiceTotals.subtotalPaise)}</strong></div>
@@ -280,31 +394,58 @@ export function BillingPanel({ onTransactionChanged }) {
               {purchaseItems.map((item, index) => {
                 const product = products.find((entry) => entry._id === item.productId)
                 const quantity = Number(item.quantity) || 0
-                const lineTotalPaise = (product?.purchasePricePaise || 0) * quantity
-                return <div key={`purchase-item-${index}`} className="grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-[minmax(0,2fr)_0.8fr_1fr_auto] sm:items-end">
+                const taxablePaise = (product?.purchasePricePaise || 0) * quantity
+                const gstPaise = calculateGstPaise(taxablePaise, Number(item.gstPercent) || 0)
+                const lineTotalPaise = taxablePaise + gstPaise
+                return <div key={`purchase-item-${index}`} className="grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-[minmax(0,2fr)_0.7fr_1fr_0.7fr_auto] sm:items-end">
                   <label className="text-xs font-semibold text-slate-600">Item name<select required value={item.productId} onChange={(event) => setPurchaseItems((current) => current.map((entry, itemIndex) => itemIndex === index ? { ...entry, productId: event.target.value } : entry))} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal"><option value="">Select inventory item</option>{products.map((entry) => <option key={entry._id} value={entry._id}>{entry.name}</option>)}</select></label>
                   <label className="text-xs font-semibold text-slate-600">Quantity<input required type="number" min="1" step="1" value={item.quantity} onChange={(event) => setPurchaseItems((current) => current.map((entry, itemIndex) => itemIndex === index ? { ...entry, quantity: event.target.value } : entry))} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal" /></label>
                   <div className="text-xs font-semibold text-slate-600">Purchase price<p className="mt-1.5 rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal">{money(product?.purchasePricePaise || 0)}</p></div>
+                  <label className="text-xs font-semibold text-slate-600">GST %<input required type="number" min="0" max="100" step="0.01" value={item.gstPercent} onChange={(event) => setPurchaseItems((current) => current.map((entry, itemIndex) => itemIndex === index ? { ...entry, gstPercent: event.target.value } : entry))} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal" /></label>
                   <button type="button" onClick={() => setPurchaseItems((current) => current.filter((_, itemIndex) => itemIndex !== index))} disabled={purchaseItems.length === 1} className="flex h-10 items-center justify-center rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30" aria-label={`Remove purchase item ${index + 1}`}><Trash2 size={16} /></button>
-                  <p className="text-xs text-slate-500 sm:col-span-4">Line total {money(lineTotalPaise)}</p>
+                  <p className="text-xs text-slate-500 sm:col-span-5">Taxable {money(taxablePaise)} · GST {money(gstPaise)} · Line total {money(lineTotalPaise)}</p>
                 </div>
               })}
-              <button type="button" onClick={() => setPurchaseItems((current) => [...current, emptyPurchaseItem(products)])} disabled={!products.length} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-bold text-slate-700 disabled:opacity-50"><Plus size={15} /> Add item</button>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => setPurchaseItems((current) => [...current, emptyPurchaseItem(products)])} disabled={!products.length} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-bold text-slate-700 disabled:opacity-50"><Plus size={15} /> Add bill line</button>
+                <button type="button" onClick={openNewProduct} className="inline-flex items-center gap-2 rounded-lg border border-[#159A8A] px-3 py-2 text-sm font-bold text-[#11796E]"><Plus size={15} /> Add inventory item</button>
+              </div>
             </div>
             <div className="mt-5 ml-auto max-w-sm space-y-3 rounded-lg bg-slate-50 p-4 text-sm">
-              <div className="flex justify-between border-b border-slate-200 pb-2"><span className="text-slate-600">Purchase total</span><strong>{money(purchaseTotalPaise)}</strong></div>
+              <div className="flex justify-between"><span className="text-slate-600">Subtotal</span><strong>{money(purchaseTotals.subtotalPaise)}</strong></div>
+              <div className="flex justify-between"><span className="text-slate-600">GST</span><strong>{money(purchaseTotals.gstPaise)}</strong></div>
+              <div className="flex justify-between border-b border-slate-200 pb-2"><span className="font-bold text-[#172B4D]">Purchase total</span><strong>{money(purchaseTotalPaise)}</strong></div>
               <label className="block font-semibold text-slate-700">Amount paid now<input type="number" min="0" step="0.01" max={purchaseTotalPaise / 100} value={purchasePaidAmount} onChange={(event) => setPurchasePaidAmount(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 font-normal" /></label>
               <label className="block font-semibold text-slate-700">Payment method<select value={Number(purchasePaidAmount) > 0 ? purchasePaymentMethod : 'Credit'} disabled={Number(purchasePaidAmount) === 0} onChange={(event) => setPurchasePaymentMethod(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 font-normal disabled:bg-slate-100"><option value="Credit">Credit</option><option value="Cash">Cash</option><option value="UPI">UPI</option><option value="Bank">Bank</option><option value="Cheque">Cheque</option></select></label>
               <div className="flex justify-between border-t border-slate-200 pt-2"><span className="text-slate-600">Supplier balance added</span><strong>{money(purchaseTotalPaise - (Math.round(Number(purchasePaidAmount) * 100) || 0))}</strong></div>
             </div>
           </>}
-          <div className="mt-6 flex justify-end gap-2"><button type="button" onClick={() => setDraftOpen(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold">Cancel</button><button type="submit" disabled={saving || !products.length || (billType === 'Supplier' && !suppliers.length)} className="rounded-lg bg-[#172B4D] px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{saving ? 'Saving…' : billType === 'Customer' ? 'Create invoice' : 'Record supplier bill'}</button></div>
+          <div className="mt-6 flex justify-end gap-2"><button type="button" onClick={() => setDraftOpen(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold">Cancel</button><button type="submit" disabled={saving || (billType === 'Supplier' && !suppliers.length)} className="rounded-lg bg-[#172B4D] px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{saving ? 'Saving…' : billType === 'Customer' ? 'Create invoice' : 'Record supplier bill'}</button></div>
         </form></div>}
+
+        {newProductDialog && <div className="fixed inset-0 z-[110] flex items-center justify-center overflow-y-auto bg-slate-950/50 p-4">
+          <form onSubmit={createInventoryProduct} className="my-auto w-full max-w-lg rounded-xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between"><div><h2 className="text-lg font-bold text-[#172B4D]">Add inventory item</h2><p className="mt-1 text-sm text-slate-500">The new product will be selected on this bill.</p></div><button type="button" onClick={() => setNewProductDialog(null)} className="rounded-lg p-2 text-slate-400" aria-label="Close new inventory item form"><X size={18} /></button></div>
+            <div className="mt-5 grid gap-4 sm:grid-cols-2">
+              <label className="text-sm font-semibold text-slate-700">Product name<input required maxLength="160" value={newProductDialog.name} onChange={(event) => setNewProductDialog({ ...newProductDialog, name: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+              <label className="text-sm font-semibold text-slate-700">SKU<input required maxLength="80" value={newProductDialog.sku} onChange={(event) => setNewProductDialog({ ...newProductDialog, sku: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+              <label className="text-sm font-semibold text-slate-700">Category<input list="inventory-categories" value={newProductDialog.category} onChange={(event) => setNewProductDialog({ ...newProductDialog, category: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /><datalist id="inventory-categories">{existingCategories.map((category) => <option key={category} value={category} />)}</datalist><span className="mt-1 block text-xs font-normal text-slate-500">Select an existing category to reuse it, or enter a new one.</span></label>
+              <label className="text-sm font-semibold text-slate-700">Expiry date<input type="date" value={newProductDialog.expiry} onChange={(event) => setNewProductDialog({ ...newProductDialog, expiry: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+              <label className="text-sm font-semibold text-slate-700">Purchase price<input required type="number" min="0" step="0.01" value={newProductDialog.purchasePrice} onChange={(event) => setNewProductDialog({ ...newProductDialog, purchasePrice: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+              <label className="text-sm font-semibold text-slate-700">Selling price<input required type="number" min="0" step="0.01" value={newProductDialog.sellingPrice} onChange={(event) => setNewProductDialog({ ...newProductDialog, sellingPrice: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+              {billType === 'Customer'
+                ? <label className="text-sm font-semibold text-slate-700">Opening stock<input required type="number" min="1" step="1" value={newProductDialog.stock} onChange={(event) => setNewProductDialog({ ...newProductDialog, stock: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /><span className="mt-1 block text-xs font-normal text-slate-500">Enter stock available to sell on this invoice.</span></label>
+                : <p className="self-center rounded-lg bg-slate-50 p-3 text-xs leading-5 text-slate-600">Opening stock is 0. The supplier bill will add the purchased quantity to inventory.</p>}
+              <label className="text-sm font-semibold text-slate-700">Minimum stock<input type="number" min="0" step="1" value={newProductDialog.minimumStock} onChange={(event) => setNewProductDialog({ ...newProductDialog, minimumStock: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+            </div>
+            <div className="mt-6 flex justify-end gap-2"><button type="button" onClick={() => setNewProductDialog(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold">Cancel</button><button type="submit" disabled={saving} className="rounded-lg bg-[#172B4D] px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{saving ? 'Saving…' : 'Save and add to bill'}</button></div>
+          </form>
+        </div>}
 
         {selectedInvoice && <div className="invoice-print fixed inset-0 z-[100] overflow-y-auto bg-slate-950/40 p-4 sm:p-8">
           <article className="mx-auto max-w-3xl bg-white p-6 shadow-xl sm:p-10">
             <div className="flex items-start justify-between border-b border-slate-300 pb-5">
-              <div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-500">Bill / Tax Invoice</p><h2 className="mt-2 text-2xl font-bold text-[#172B4D]">Udhari Khata</h2><p className="mt-1 text-sm text-slate-500">Invoice {selectedInvoice.reference}</p></div>
+              <div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-500">Bill / Tax Invoice</p><h2 className="mt-2 text-2xl font-bold text-[#172B4D]">{shopName}</h2><p className="mt-1 text-sm text-slate-500">Invoice {selectedInvoice.reference}</p></div>
               <button type="button" onClick={() => setSelectedInvoice(null)} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100" aria-label="Close invoice preview"><X size={18} /></button>
             </div>
             <div className="grid gap-4 py-5 text-sm sm:grid-cols-2"><p><span className="text-slate-500">Bill to</span><br /><strong>{selectedInvoice.customer?.name || 'Walk-in customer'}</strong></p><p className="sm:text-right"><span className="text-slate-500">Invoice date</span><br /><strong>{(selectedInvoice.invoiceDate || selectedInvoice.createdAt)?.slice(0, 10)}</strong></p></div>
