@@ -142,8 +142,8 @@ export default function Parties() {
   }
 
   const exportCsv = () => {
-    const headings = ['Name', 'Account type', 'Phone', 'Email', 'Balance paise']
-    const rows = filtered.map((party) => [party.name, party.accountType, party.phone, party.email, party.outstandingPaise || 0])
+    const headings = ['Name', 'Account type', 'Phone', 'Email', 'Balance (₹)']
+    const rows = filtered.map((party) => [party.name, party.accountType, party.phone, party.email, ((party.outstandingPaise || 0) / 100).toFixed(2)])
     const csv = [headings, ...rows].map((row) => row.map((value) => `"${String(value ?? '').replaceAll('"', '""')}"`).join(',')).join('\r\n')
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
     const link = document.createElement('a')

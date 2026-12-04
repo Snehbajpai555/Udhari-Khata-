@@ -7,8 +7,9 @@ import MetricCard from '../Components/MetricCard'
 import Toast from '../Components/Toast'
 import { apiGet, apiPatch, apiPost } from '../api/client'
 import BillingPanel from './Billing'
+import { isValidUnitQuantity } from '../utils/productUnits.js'
 
-const types = ['All', 'Credit Given', 'Payment Received', 'Cash Sale', 'Purchase', 'Sales Return', 'Purchase Return', 'Expense', 'Supplier Payment', 'Reversal']
+const types = ['All', 'Credit Given', 'Payment Received', 'Business Receipt', 'Cash Sale', 'Purchase', 'Sales Return', 'Purchase Return', 'Expense', 'Supplier Payment', 'Reversal']
 const money = (paise) => `₹ ${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const calculateGstPaise = (taxablePaise, gstPercent) => {
   if (!Number.isSafeInteger(taxablePaise) || !Number.isFinite(gstPercent)) return 0
@@ -24,7 +25,7 @@ const toView = (row) => ({
   id: row._id,
   reference: row.reference,
   date: row.transactionDate?.slice(0, 10) || '',
-  party: row.customer?.name || row.supplierName || row.supplier?.name || 'Walk-in',
+  party: row.customer?.name || row.supplierName || row.supplier?.name || row.businessOperation?.partyName || row.businessOperation?.title || 'Walk-in',
   amountPaise: row.amountPaise,
   amountPaidPaise: row.amountPaidPaise || 0,
   items: row.items || [],
@@ -93,11 +94,11 @@ export default function Transaction() {
   const editingTotals = canEditBillItems
     ? editing.items.reduce((totals, item) => {
       const taxablePaise = Math.round(Number(item.unitPrice) * 100) * (Number(item.quantity) || 0)
-      const gstPaise = calculateGstPaise(taxablePaise, Number(item.gstPercent) || 0)
+      const gstPaise = calculateGstPaise(Math.round(taxablePaise), Number(item.gstPercent) || 0)
       return {
-        subtotalPaise: totals.subtotalPaise + taxablePaise,
+        subtotalPaise: totals.subtotalPaise + Math.round(taxablePaise),
         gstPaise: totals.gstPaise + gstPaise,
-        totalPaise: totals.totalPaise + taxablePaise + gstPaise,
+        totalPaise: totals.totalPaise + Math.round(taxablePaise) + gstPaise,
       }
     }, { subtotalPaise: 0, gstPaise: 0, totalPaise: 0 })
     : null
@@ -147,6 +148,7 @@ export default function Transaction() {
           return {
             ...item,
             ...changes,
+            unit: product?.unit || 'piece',
             unitPrice: product
               ? ((current.type === 'Purchase' ? product.purchasePricePaise : product.sellingPricePaise) / 100).toFixed(2)
               : '',
@@ -162,8 +164,9 @@ export default function Transaction() {
     event.preventDefault()
     if (canEditBillItems && (!editing.items.length || editing.items.some((item) =>
       !item.productId ||
-      !Number.isInteger(Number(item.quantity)) ||
-      Number(item.quantity) < 1 ||
+      !Number.isFinite(Number(item.quantity)) ||
+      Number(item.quantity) <= 0 ||
+      !isValidUnitQuantity(Number(item.quantity), products.find((product) => product._id === item.productId)?.unit || item.unit || 'piece') ||
       !Number.isSafeInteger(Math.round(Number(item.unitPrice) * 100)) ||
       Number(item.unitPrice) < 0 ||
       !Number.isFinite(Number(item.gstPercent)) ||
@@ -182,6 +185,7 @@ export default function Transaction() {
           items: editing.items.map((item) => ({
             productId: item.productId,
             quantity: Number(item.quantity),
+            unit: products.find((product) => product._id === item.productId)?.unit || item.unit || 'piece',
             unitPricePaise: Math.round(Number(item.unitPrice) * 100),
             gstPercent: Number(item.gstPercent),
           })),
@@ -201,7 +205,7 @@ export default function Transaction() {
     event.preventDefault()
     const items = returning.items.flatMap((item) => {
       const quantity = Number(returnQuantities[String(item.lineIndex ?? item.productId)] || 0)
-      if (!Number.isInteger(quantity) || quantity <= 0) return []
+      if (!isValidUnitQuantity(quantity, item.unit || 'piece') || quantity <= 0) return []
       return [{
         ...(returning.type === 'Cash Sale'
           ? { lineIndex: item.lineIndex }
@@ -231,8 +235,8 @@ export default function Transaction() {
   }
 
   const exportCsv = () => {
-    const headings = ['Reference', 'Date', 'Type', 'Party', 'Items', 'Invoice allocations', 'Description', 'Amount paise', 'Paid paise', 'Balance paise', 'Status']
-    const data = filtered.map((row) => [row.reference, row.date, row.type, row.party, row.items.map((item) => `${item.name} x ${item.quantity}`).join('; '), (row.allocations || []).map((allocation) => `${allocation.reference}: ${money(allocation.amountPaise)}`).join('; '), row.description, row.amountPaise, row.amountPaidPaise, getBalance(row), getStatus(row)])
+    const headings = ['Reference', 'Date', 'Type', 'Party', 'Items', 'Invoice allocations', 'Description', 'Amount (₹)', 'Paid (₹)', 'Balance (₹)', 'Status']
+    const data = filtered.map((row) => [row.reference, row.date, row.type, row.party, row.items.map((item) => `${item.name} x ${item.quantity}`).join('; '), (row.allocations || []).map((allocation) => `${allocation.reference}: ${money(allocation.amountPaise)}`).join('; '), row.description, (row.amountPaise / 100).toFixed(2), (row.amountPaidPaise / 100).toFixed(2), (getBalance(row) / 100).toFixed(2), getStatus(row)])
     const csv = [headings, ...data].map((line) => line.map((value) => `"${String(value ?? '').replaceAll('"', '""')}"`).join(',')).join('\r\n')
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
     const link = document.createElement('a')
@@ -304,7 +308,7 @@ export default function Transaction() {
                   <tr key={row.id} className="hover:bg-slate-50">
                     <td className="px-5 py-4"><p className="font-bold text-[#172B4D]">{row.reference}</p><p className="mt-0.5 max-w-44 truncate text-xs text-slate-400">{row.description}</p>{row.allocations?.length > 0 && <p className="mt-1 text-[11px] text-teal-700">Applied to {row.allocations.map((allocation) => allocation.reference).join(', ')}</p>}</td>
                     <td className="px-4 py-4 font-semibold text-slate-700">{row.party}</td>
-                    <td className="px-4 py-4 text-slate-600">{row.items.length ? <div className="max-w-56 space-y-1">{row.items.map((item, index) => <p key={`${item.name}-${index}`} className="truncate" title={`${item.name} x ${item.quantity} @ ${money(item.unitPricePaise || 0)}`}>{item.name} <span className="text-slate-400">× {item.quantity} @ {money(item.unitPricePaise || 0)}</span></p>)}</div> : '—'}</td>
+                    <td className="px-4 py-4 text-slate-600">{row.items.length ? <div className="max-w-56 space-y-1">{row.items.map((item, index) => <p key={`${item.name}-${index}`} className="truncate" title={`${item.name} x ${item.quantity} ${item.unit || 'piece'} @ ${money(item.unitPricePaise || 0)}`}>{item.name} <span className="text-slate-400">× {item.quantity} {item.unit || 'piece'} @ {money(item.unitPricePaise || 0)}</span></p>)}</div> : '—'}</td>
                     <td className="px-4 py-4"><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">{row.type}</span></td>
                     <td className="px-4 py-4 text-slate-600">{row.date}</td>
                     <td className="px-4 py-4 font-bold text-slate-800">{money(row.amountPaise)}</td>
@@ -333,11 +337,11 @@ export default function Transaction() {
             const product = products.find((entry) => entry._id === item.productId)
             return <div key={`edit-item-${index}`} className="grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-[minmax(0,2fr)_0.8fr_1fr_0.7fr_auto] sm:items-end">
               <label className="text-xs font-semibold text-slate-600">Item<select required value={item.productId} onChange={(event) => updateEditingItem(index, { productId: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal"><option value="">Select product</option>{products.map((entry) => <option key={entry._id} value={entry._id} disabled={editing.type === 'Purchase' && editing.items.some((other, otherIndex) => otherIndex !== index && other.productId === entry._id)}>{entry.name}</option>)}</select></label>
-              <label className="text-xs font-semibold text-slate-600">Quantity<input required type="number" min="1" step="1" value={item.quantity} onChange={(event) => updateEditingItem(index, { quantity: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal" /></label>
-              <label className="text-xs font-semibold text-slate-600">Unit price (₹)<input required type="number" min="0" step="0.01" value={item.unitPrice} onChange={(event) => updateEditingItem(index, { unitPrice: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal" /></label>
+              <label className="text-xs font-semibold text-slate-600">Quantity ({product?.unit || item.unit || 'piece'})<input required type="number" min="0.000000001" step={['piece', 'pack', 'box'].includes(product?.unit || item.unit || 'piece') ? '1' : 'any'} value={item.quantity} onChange={(event) => updateEditingItem(index, { quantity: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal" /></label>
+              <label className="text-xs font-semibold text-slate-600">Unit price (₹ / {product?.unit || item.unit || 'piece'})<input required type="number" min="0" step="0.01" value={item.unitPrice} onChange={(event) => updateEditingItem(index, { unitPrice: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal" /></label>
               <label className="text-xs font-semibold text-slate-600">GST %<input required type="number" min="0" max="100" step="0.01" value={item.gstPercent} onChange={(event) => updateEditingItem(index, { gstPercent: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-normal" /></label>
               <button type="button" onClick={() => setEditing((current) => ({ ...current, items: current.items.filter((_, itemIndex) => itemIndex !== index) }))} disabled={editing.items.length === 1} className="flex h-10 items-center justify-center rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600 disabled:opacity-30" aria-label={`Remove item ${index + 1}`}><Trash2 size={16} /></button>
-              <p className="text-xs text-slate-500 sm:col-span-5">{product?.name || 'Product'} · {money(Math.round(Number(item.unitPrice || 0) * 100) * (Number(item.quantity) || 0))} before GST</p>
+              <p className="text-xs text-slate-500 sm:col-span-5">{product?.name || 'Product'} · {money(Math.round(Math.round(Number(item.unitPrice || 0) * 100) * (Number(item.quantity) || 0)))} before GST</p>
             </div>
           })}
           <button type="button" onClick={() => {
@@ -371,8 +375,8 @@ export default function Transaction() {
         <div className="mt-4 max-h-80 space-y-2 overflow-y-auto">{returning.items.map((item, index) => {
           const itemKey = String(item.lineIndex ?? item.productId)
           return <label key={`${itemKey}-${index}`} className="grid grid-cols-[1fr_112px] items-center gap-3 rounded-lg border border-slate-200 p-3 text-sm">
-            <span className="text-slate-600"><strong className="block text-slate-800">{item.name}</strong>{money(item.unitPricePaise || 0)} each · {item.returnableQuantity} available to return</span>
-            <input type="number" min="0" max={item.returnableQuantity} step="1" value={returnQuantities[itemKey] || ''} onChange={(event) => setReturnQuantities((current) => ({ ...current, [itemKey]: event.target.value }))} placeholder="Quantity" aria-label={`Return quantity for ${item.name}`} className="w-full rounded-md border border-slate-200 px-2 py-2" />
+            <span className="text-slate-600"><strong className="block text-slate-800">{item.name}</strong>{money(item.unitPricePaise || 0)} per {item.unit || 'piece'} · {item.returnableQuantity} {item.unit || 'piece'} available to return</span>
+            <input type="number" min="0" max={item.returnableQuantity} step={['piece', 'pack', 'box'].includes(item.unit || 'piece') ? '1' : 'any'} value={returnQuantities[itemKey] || ''} onChange={(event) => setReturnQuantities((current) => ({ ...current, [itemKey]: event.target.value }))} placeholder="Quantity" aria-label={`Return quantity for ${item.name}`} className="w-full rounded-md border border-slate-200 px-2 py-2" />
           </label>
         })}</div>
         <label className="mt-4 block text-sm font-semibold">Refund account<select value={returnPaymentMethod} onChange={(event) => setReturnPaymentMethod(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal"><option>Cash</option><option>UPI</option><option>Bank</option><option>Cheque</option></select></label>

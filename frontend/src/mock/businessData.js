@@ -1,8 +1,8 @@
 export const inventorySeed = [
-  { id: 1, name: 'Basmati Rice 25 kg', sku: 'RICE-25', category: 'Grocery', purchasePrice: 145000, sellingPrice: 168000, stock: 18, minimumStock: 8, expiry: '2027-03-31' },
-  { id: 2, name: 'Refined Sugar 1 kg', sku: 'SUGAR-1', category: 'Grocery', purchasePrice: 4200, sellingPrice: 5200, stock: 5, minimumStock: 12, expiry: '2027-01-15' },
-  { id: 3, name: 'Whole Wheat Atta 10 kg', sku: 'ATTA-10', category: 'Grocery', purchasePrice: 38000, sellingPrice: 44500, stock: 32, minimumStock: 10, expiry: '2026-12-20' },
-  { id: 4, name: 'Sunflower Oil 5 litre', sku: 'OIL-5', category: 'Cooking oil', purchasePrice: 62000, sellingPrice: 73500, stock: 4, minimumStock: 6, expiry: '2027-02-28' },
+  { id: 1, name: 'Basmati Rice 25 kg', unit: 'pack', category: 'Grocery', purchasePrice: 145000, sellingPrice: 168000, stock: 18, minimumStock: 8, expiry: '2027-03-31' },
+  { id: 2, name: 'Refined Sugar 1 kg', unit: 'pack', category: 'Grocery', purchasePrice: 4200, sellingPrice: 5200, stock: 5, minimumStock: 12, expiry: '2027-01-15' },
+  { id: 3, name: 'Whole Wheat Atta 10 kg', unit: 'pack', category: 'Grocery', purchasePrice: 38000, sellingPrice: 44500, stock: 32, minimumStock: 10, expiry: '2026-12-20' },
+  { id: 4, name: 'Sunflower Oil 5 litre', unit: 'pack', category: 'Cooking oil', purchasePrice: 62000, sellingPrice: 73500, stock: 4, minimumStock: 6, expiry: '2027-02-28' },
 ]
 
 export const supplierSeed = [

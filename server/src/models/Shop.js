@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { BUSINESS_TYPES } from "../config/businessTypes.js";
 
 const shopSchema = new mongoose.Schema(
   {
@@ -7,16 +8,27 @@ const shopSchema = new mongoose.Schema(
     businessType: {
       type: String,
       required: true,
-      enum: ["manufacturer", "retailer", "wholesaler", "affiliate", "service", "other"],
+      enum: BUSINESS_TYPES,
     },
     phone: { type: String, trim: true, default: "" },
     email: { type: String, lowercase: true, trim: true, default: "" },
     address: { type: String, trim: true, default: "" },
+    openingBalancePaise: { type: Number, min: 0, max: Number.MAX_SAFE_INTEGER, default: 0 },
     currency: { type: String, default: "INR" },
+    lastLoginAt: { type: Date, default: null },
+    accountStatus: { type: String, enum: ["Active", "Suspended"], default: "Active" },
+    archivedAt: { type: Date, default: null },
+    statusBeforeArchive: { type: String, enum: ["Active", "Suspended"], default: null },
+    subscriptionPlan: { type: String, enum: ["Free", "Premium"], default: "Free" },
+    paymentStatus: { type: String, enum: ["Paid", "Unpaid"], default: "Unpaid" },
+    subscriptionStartedAt: { type: Date, default: null },
+    subscriptionExpiresAt: { type: Date, default: null },
   },
   { timestamps: true },
 );
 
 shopSchema.index({ owner: 1, name: 1 });
+shopSchema.index({ lastLoginAt: -1 });
+shopSchema.index({ archivedAt: 1, accountStatus: 1, createdAt: -1 });
 
 export default mongoose.model("Shop", shopSchema);

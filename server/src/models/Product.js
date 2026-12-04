@@ -4,6 +4,12 @@ const productSchema = new mongoose.Schema({
   shop: { type: mongoose.Schema.Types.ObjectId, ref: "Shop", required: true, index: true },
   name: { type: String, required: true, trim: true, maxlength: 160 },
   sku: { type: String, required: true, trim: true, maxlength: 80 },
+  unit: {
+    type: String,
+    enum: ["piece", "pack", "box", "dozen", "g", "kg", "ml", "L", "cm", "m"],
+    default: "piece",
+    required: true,
+  },
   category: { type: String, trim: true, default: "General" },
   purchasePricePaise: { type: Number, required: true, min: 0 },
   sellingPricePaise: { type: Number, required: true, min: 0 },

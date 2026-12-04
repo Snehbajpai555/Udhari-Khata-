@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import Staff from "../models/Staff.js";
+import Shop from "../models/Shop.js";
 import { verifyAccessToken } from "../utils/tokens.js";
 
 export async function requireAuth(req, res, next) {
@@ -18,11 +19,23 @@ export async function requireAuth(req, res, next) {
   }
 }
 
-export function requireShop(req, res, next) {
+export async function requireShop(req, res, next) {
   if (!req.shopId || !mongoose.isValidObjectId(req.shopId)) {
     return res.status(403).json({ success: false, message: "Select an authorized shop." });
   }
-  return next();
+  try {
+    const shop = await Shop.findById(req.shopId).select("accountStatus archivedAt").lean();
+    if (!shop) return res.status(403).json({ success: false, message: "This company account is unavailable." });
+    if (shop.archivedAt) {
+      return res.status(403).json({ success: false, message: "This company account is archived. Contact support for assistance." });
+    }
+    if (shop.accountStatus === "Suspended") {
+      return res.status(403).json({ success: false, message: "This company account is suspended. Contact support for assistance." });
+    }
+    return next();
+  } catch (error) {
+    return next(error);
+  }
 }
 
 export function requireRole(...roles) {

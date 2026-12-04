@@ -131,8 +131,8 @@ export default function Customers() {
   const exportStatement = async (customer) => {
     try {
       const result = await apiGet(`/api/customers/${customer._id}/ledger`)
-      const headings = ['Date', 'Reference', 'Type', 'Description', 'Amount (paise)']
-      const data = result.data.map((entry) => [entry.transactionDate, entry.reference, entry.type, entry.description, entry.amountPaise])
+      const headings = ['Date', 'Reference', 'Type', 'Description', 'Amount (₹)']
+      const data = result.data.map((entry) => [entry.transactionDate, entry.reference, entry.type, entry.description, (entry.amountPaise / 100).toFixed(2)])
       const csv = [headings, ...data].map((line) => line.map((value) => `"${String(value ?? '').replaceAll('"', '""')}"`).join(',')).join('\r\n')
       const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
       const link = document.createElement('a')

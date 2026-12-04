@@ -3,6 +3,7 @@ import Staff from "../models/Staff.js";
 import { signAccessToken } from "../utils/tokens.js";
 import User from "../models/User.js";
 import mongoose from "mongoose";
+import { BUSINESS_TYPES } from "../config/businessTypes.js";
 
 export async function listShops(req, res, next) {
   try {
@@ -16,6 +17,8 @@ export async function listShops(req, res, next) {
           name: membership.shop.name,
           businessType: membership.shop.businessType,
           role: membership.role,
+          accountStatus: membership.shop.accountStatus || "Active",
+          archived: Boolean(membership.shop.archivedAt),
         })),
     });
   } catch (error) {
@@ -24,14 +27,23 @@ export async function listShops(req, res, next) {
 }
 
 export async function createShop(req, res, next) {
-  const { name, businessType, phone, email, address } = req.body ?? {};
+  const {
+    name,
+    businessType,
+    phone,
+    email,
+    address,
+    openingBalancePaise = 0,
+  } = req.body ?? {};
   if (
     typeof name !== "string" ||
     !name.trim() ||
     typeof businessType !== "string" ||
-    !["manufacturer", "retailer", "wholesaler", "affiliate", "service", "other"].includes(businessType)
+    !BUSINESS_TYPES.includes(businessType) ||
+    !Number.isSafeInteger(openingBalancePaise) ||
+    openingBalancePaise < 0
   ) {
-    return res.status(400).json({ success: false, message: "Provide a shop name and valid business type." });
+    return res.status(400).json({ success: false, message: "Provide a shop name, valid business type, and non-negative opening investment amount." });
   }
 
   try {
@@ -42,6 +54,8 @@ export async function createShop(req, res, next) {
       phone: typeof phone === "string" ? phone.trim() : "",
       email: typeof email === "string" ? email.trim().toLowerCase() : "",
       address: typeof address === "string" ? address.trim() : "",
+      openingBalancePaise,
+      lastLoginAt: new Date(),
     });
     await Staff.create({
       shop: shop._id,
@@ -73,6 +87,15 @@ export async function switchShop(req, res, next) {
 
     const shop = await Shop.findById(shopId).lean();
     if (!shop) return res.status(404).json({ success: false, message: "Shop not found." });
+    if (shop.archivedAt || shop.accountStatus === "Suspended") {
+      return res.status(403).json({ success: false, message: "This company account is unavailable. Contact support for assistance." });
+    }
+
+    const lastLoginAt = new Date();
+    await Promise.all([
+      User.updateOne({ _id: req.userId }, { $max: { lastLoginAt } }),
+      Shop.updateOne({ _id: shopId }, { $max: { lastLoginAt } }),
+    ]);
     const user = await User.findById(req.userId);
     return res.json({
       success: true,

@@ -1,5 +1,6 @@
 import User from "../models/User.js";
 import Staff from "../models/Staff.js";
+import Shop from "../models/Shop.js";
 import { verifyPassword } from "../utils/password.js";
 import { signAccessToken } from "../utils/tokens.js";
 
@@ -31,14 +32,36 @@ export async function login(req, res, next) {
       return res.status(401).json({ message: "Invalid credentials." });
     }
 
-    const membership = await Staff.findOne({ user: user._id, active: true }).sort({ updatedAt: -1 }).lean();
-    const accessToken = signAccessToken(user, membership?.shop?.toString());
+    const memberships = await Staff.find({ user: user._id, active: true })
+      .sort({ updatedAt: -1 })
+      .populate("shop", "name businessType accountStatus archivedAt")
+      .lean();
+    const membership = memberships.find((item) =>
+      item.shop && !item.shop.archivedAt && item.shop.accountStatus !== "Suspended",
+    );
+    if (memberships.length && !membership) {
+      return res.status(403).json({
+        success: false,
+        message: "Your company account is suspended or archived. Contact support for assistance.",
+      });
+    }
+    const lastLoginAt = new Date();
+    user.lastLoginAt = lastLoginAt;
+    await user.save();
+    const shop = membership?.shop || null;
+    if (shop) {
+      await Shop.updateOne(
+        { _id: shop._id },
+        { $max: { lastLoginAt } },
+      );
+    }
+    const accessToken = signAccessToken(user, shop?._id.toString());
 
     return res.status(200).json({
       success: true,
       message: "Login successful.",
       accessToken,
-      shop: membership?.shop ? { id: membership.shop.toString() } : null,
+      shop: shop ? { id: shop._id.toString(), name: shop.name, businessType: shop.businessType } : null,
       user: {
         id: user.id,
         name: user.name,

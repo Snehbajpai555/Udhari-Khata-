@@ -1,0 +1,5 @@
+name,unit,category,purchase_price_inr_per_unit,selling_price_inr_per_unit,opening_stock,minimum_stock,expiry_date
+Basmati Rice,kg,Grocery,58.00,67.20,450,200,2027-03-31
+Refined Sugar,kg,Grocery,42.00,52.00,5,12,2027-01-15
+Whole Wheat Atta,kg,Grocery,38.00,44.50,320,100,2026-12-20
+Sunflower Oil,L,Cooking oil,124.00,147.00,20,30,2027-02-28

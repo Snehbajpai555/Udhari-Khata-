@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { ArrowDownLeft, ArrowUpRight, Plus, X } from 'lucide-react'
+import { ArrowDownLeft, ArrowUpRight, Pencil, Plus, X } from 'lucide-react'
 import AppLayout from '../Components/AppLayout'
 import PageHeader from '../Components/PageHeader'
 import MetricCard from '../Components/MetricCard'
 import Toast from '../Components/Toast'
-import { apiGet, apiPost } from '../api/client'
+import { apiGet, apiPatch, apiPost } from '../api/client'
 
 const money = (paise) => `₹ ${(paise / 100).toLocaleString('en-IN')}`
 const localDate = (date) => {
@@ -28,7 +28,13 @@ export default function Cashbook() {
   const quickAction = searchParams.get('action')
   const initialType = quickAction === 'supplier-payment' ? 'Supplier payment' : 'Received'
   const [entries, setEntries] = useState([])
-  const [summary, setSummary] = useState({ receivedPaise: 0, paidPaise: 0, netMovementPaise: 0 })
+  const [summary, setSummary] = useState({
+    receivedPaise: 0,
+    paidPaise: 0,
+    netMovementPaise: 0,
+    openingBalancePaise: 0,
+    currentBalancePaise: 0,
+  })
   const [customers, setCustomers] = useState([])
   const [suppliers, setSuppliers] = useState([])
   const [openInvoices, setOpenInvoices] = useState([])
@@ -37,6 +43,11 @@ export default function Cashbook() {
   const [invoiceLoading, setInvoiceLoading] = useState(false)
   const [period, setPeriod] = useState('Today')
   const [open, setOpen] = useState(quickAction === 'receive' || quickAction === 'supplier-payment')
+  const [editingEntry, setEditingEntry] = useState(null)
+  const [editDate, setEditDate] = useState('')
+  const [editDescription, setEditDescription] = useState('')
+  const [editAmount, setEditAmount] = useState('')
+  const [editAccount, setEditAccount] = useState('Cash')
   const [description, setDescription] = useState('')
   const [amount, setAmount] = useState('')
   const [type, setType] = useState(initialType)
@@ -179,6 +190,44 @@ export default function Cashbook() {
     }
   }
 
+  const startEditingEntry = (entry) => {
+    setEditingEntry(entry)
+    setEditDate(entry.date?.slice(0, 10) || '')
+    setEditDescription(entry.description || '')
+    setEditAmount((entry.amountPaise / 100).toFixed(2))
+    setEditAccount(entry.account === 'Credit' ? 'Cash' : entry.account)
+  }
+
+  const saveEntryEdit = async (event) => {
+    event.preventDefault()
+    const amountPaise = Math.round(Number(editAmount) * 100)
+    if (!editingEntry || !editDate || !editDescription.trim() ||
+      !Number.isSafeInteger(amountPaise) ||
+      amountPaise < (editingEntry.zeroAllowed ? 0 : 1) ||
+      (Number.isFinite(editingEntry.maxAmountPaise) && amountPaise > editingEntry.maxAmountPaise) ||
+      (!editingEntry.amountEditable && amountPaise !== editingEntry.amountPaise)) {
+      setToast('Enter a valid date, description, and payment amount.')
+      return
+    }
+
+    setSaving(true)
+    try {
+      await apiPatch(`/api/cashbook/${editingEntry.id}`, {
+        transactionDate: new Date(`${editDate}T00:00:00.000Z`).toISOString(),
+        description: editDescription.trim(),
+        amountPaise,
+        paymentMethod: editAccount,
+      })
+      setEditingEntry(null)
+      setToast('Cashbook entry updated and linked balances reconciled.')
+      await loadData()
+    } catch (error) {
+      setToast(error.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const selectedCustomer = customers.find((customer) => customer._id === customerId)
   const selectedSupplier = suppliers.find((supplier) => supplier._id === supplierId)
   const closeEntry = () => {
@@ -203,15 +252,16 @@ export default function Cashbook() {
       <div className="space-y-6">
         <PageHeader eyebrow="Money movement" title="Cashbook" description="Record customer receipts, supplier payments, and business expenses." actions={<button type="button" onClick={openEntry} className="inline-flex items-center gap-2 rounded-lg bg-[#172B4D] px-4 py-2.5 text-sm font-bold text-white"><Plus size={16} /> Add entry</button>} />
         <div className="flex w-fit rounded-lg border border-slate-200 bg-white p-1">{['Today', 'Week', 'Month'].map((item) => <button key={item} type="button" onClick={() => { setPeriod(item); setLoading(true); loadData(item) }} className={`rounded-md px-3 py-2 text-sm font-semibold ${period === item ? 'bg-[#E9F5F3] text-[#159A8A]' : 'text-slate-500'}`}>{item}</button>)}</div>
-        <section className="grid gap-4 sm:grid-cols-3">
-          <MetricCard label="Opening balance" value="—" caption="Not configured" />
+        <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <MetricCard label="Opening investment" value={money(summary.openingBalancePaise)} caption="Starting amount from shop settings" />
+          <MetricCard label="Current balance" value={money(summary.currentBalancePaise)} caption="Opening investment plus all-time cash movement" tone="teal" />
           <MetricCard label="Money received" value={money(summary.receivedPaise)} caption="Recorded inflows" icon={ArrowDownLeft} tone="teal" />
           <MetricCard label="Money paid" value={money(summary.paidPaise)} caption="Recorded outflows" icon={ArrowUpRight} tone="navy" />
         </section>
-        <section className="rounded-xl border border-slate-200 bg-white p-5"><p className="text-sm font-semibold text-slate-600">Net recorded movement</p><p className={`mt-1 text-2xl font-bold ${summary.netMovementPaise < 0 ? 'text-red-600' : 'text-[#172B4D]'}`}>{money(summary.netMovementPaise)}</p><p className="mt-1 text-xs text-slate-400">This is movement during the selected period, not an account balance.</p></section>
+        <section className="rounded-xl border border-slate-200 bg-white p-5"><p className="text-sm font-semibold text-slate-600">Net recorded movement</p><p className={`mt-1 text-2xl font-bold ${summary.netMovementPaise < 0 ? 'text-red-600' : 'text-[#172B4D]'}`}>{money(summary.netMovementPaise)}</p><p className="mt-1 text-xs text-slate-400">This is movement during the selected period. Current balance includes all-time cash movement.</p></section>
         <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
           <div className="border-b border-slate-200 px-5 py-4"><h2 className="font-bold text-[#172B4D]">Activity</h2></div>
-          {loading ? <p className="px-6 py-16 text-center text-sm text-slate-500">Loading cashbook…</p> : loadError ? <div role="alert" className="px-6 py-12 text-center"><p className="font-semibold text-red-600">{loadError}</p><button type="button" onClick={() => loadData()} className="mt-3 text-sm font-bold text-[#159A8A]">Try again</button></div> : displayedEntries.length ? <div className="divide-y divide-slate-100">{displayedEntries.map((entry) => <div key={entry.id} className="flex items-center gap-3 px-5 py-4"><span className={`flex h-9 w-9 items-center justify-center rounded-lg ${entry.type === 'Received' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-600'}`}>{entry.type === 'Received' ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}</span><div className="min-w-0 flex-1"><p className="font-semibold text-slate-800">{entry.description}</p><p className="mt-0.5 text-xs text-slate-400">{entry.date?.slice(0, 10)} · {entry.account}{entry.party ? ` · ${entry.party}` : ''}</p></div><p className={`font-bold ${entry.type === 'Received' ? 'text-green-700' : 'text-red-600'}`}>{entry.type === 'Received' ? '+' : '−'} {money(entry.amountPaise)}</p></div>)}</div> : <p className="px-6 py-16 text-center text-sm text-slate-500">No cashbook activity for this period.</p>}
+          {loading ? <p className="px-6 py-16 text-center text-sm text-slate-500">Loading cashbook…</p> : loadError ? <div role="alert" className="px-6 py-12 text-center"><p className="font-semibold text-red-600">{loadError}</p><button type="button" onClick={() => loadData()} className="mt-3 text-sm font-bold text-[#159A8A]">Try again</button></div> : displayedEntries.length ? <div className="divide-y divide-slate-100">{displayedEntries.map((entry) => <div key={entry.id} className="flex items-center gap-3 px-5 py-4"><span className={`flex h-9 w-9 items-center justify-center rounded-lg ${entry.type === 'Received' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-600'}`}>{entry.type === 'Received' ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}</span><div className="min-w-0 flex-1"><p className="font-semibold text-slate-800">{entry.description}</p><p className="mt-0.5 text-xs text-slate-400">{entry.date?.slice(0, 10)} · {entry.account}{entry.party ? ` · ${entry.party}` : ''}</p></div><div className="flex items-center gap-3"><p className={`font-bold ${entry.type === 'Received' ? 'text-green-700' : 'text-red-600'}`}>{entry.type === 'Received' ? '+' : '−'} {money(entry.amountPaise)}</p>{entry.editable && <button type="button" onClick={() => startEditingEntry(entry)} className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100" aria-label={`Edit cashbook entry ${entry.description}`}><Pencil size={14} /> Edit</button>}</div></div>)}</div> : <p className="px-6 py-16 text-center text-sm text-slate-500">No cashbook activity for this period.</p>}
         </section>
         {open && <div className="fixed inset-0 z-[90] flex items-center justify-center overflow-y-auto bg-slate-950/40 p-4"><form onSubmit={addEntry} className="my-auto w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
           <div className="flex items-center justify-between"><h2 className="text-lg font-bold text-[#172B4D]">Add cashbook entry</h2><button type="button" onClick={closeEntry} className="rounded-lg p-2 text-slate-400" aria-label="Close cashbook entry"><X size={18} /></button></div>
@@ -246,6 +296,17 @@ export default function Cashbook() {
             <label className="block text-sm font-semibold">Account<select value={account} onChange={(event) => setAccount(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal"><option>Cash</option><option>UPI</option><option>Bank</option><option>Cheque</option></select></label>
           </div>
           <div className="mt-6 flex justify-end gap-2"><button type="button" onClick={closeEntry} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold">Cancel</button><button type="submit" disabled={saving || (type === 'Received' && !selectedCustomer) || (type === 'Supplier payment' && !selectedSupplier)} className="rounded-lg bg-[#172B4D] px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{saving ? 'Saving…' : type === 'Supplier payment' ? 'Pay supplier' : type === 'Received' ? 'Receive payment' : 'Save expense'}</button></div>
+        </form></div>}
+        {editingEntry && <div className="fixed inset-0 z-[95] flex items-center justify-center overflow-y-auto bg-slate-950/40 p-4"><form onSubmit={saveEntryEdit} className="my-auto w-full max-w-md rounded-xl bg-white p-6 shadow-xl">
+          <div className="flex items-center justify-between"><div><h2 className="text-lg font-bold text-[#172B4D]">Edit cashbook entry</h2><p className="mt-1 text-xs text-slate-500">{editingEntry.reference} · {editingEntry.sourceType}</p></div><button type="button" onClick={() => setEditingEntry(null)} className="rounded-lg p-2 text-slate-400" aria-label="Close cashbook edit"><X size={18} /></button></div>
+          <div className="mt-5 space-y-4">
+            <label className="block text-sm font-semibold">Date<input required type="date" value={editDate} onChange={(event) => setEditDate(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+            <label className="block text-sm font-semibold">Description<input required maxLength="300" value={editDescription} onChange={(event) => setEditDescription(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+            <label className="block text-sm font-semibold">Actual amount<input required type="number" min={editingEntry.zeroAllowed ? '0' : '0.01'} step="0.01" max={Number.isFinite(editingEntry.maxAmountPaise) ? editingEntry.maxAmountPaise / 100 : undefined} disabled={!editingEntry.amountEditable} value={editAmount} onChange={(event) => setEditAmount(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal disabled:bg-slate-100" /></label>
+            {!editingEntry.amountEditable && <p className="text-xs text-amber-700">Amount cannot be changed after a return has been recorded.</p>}
+            <label className="block text-sm font-semibold">Account<select value={editAccount} onChange={(event) => setEditAccount(event.target.value)} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal"><option>Cash</option><option>UPI</option><option>Bank</option><option>Cheque</option></select></label>
+          </div>
+          <div className="mt-6 flex justify-end gap-2"><button type="button" onClick={() => setEditingEntry(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold">Cancel</button><button type="submit" disabled={saving} className="rounded-lg bg-[#172B4D] px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{saving ? 'Saving…' : 'Save changes'}</button></div>
         </form></div>}
       </div>
       <Toast message={toast} />

@@ -1,0 +1,9 @@
+scenario,record_type,transaction_type,voucher_type,date,party_name,item_1_product,item_1_quantity,item_1_unit,item_2_product,item_2_quantity,item_2_unit,gst_percent,payment_method,amount_paid_inr,amount_inr,category,description,reference,narration,expected_total_inr,expected_outstanding_inr
+Supplier bill,Purchase bill,Purchase,,TODAY,National Suppliers,Basmati Rice,125,kg,,,,5,Cash,3000.00,,,,,,7612.50,4612.50
+Customer credit invoice,Invoice,Sale,,TODAY,Amaan Verma,Basmati Rice,50,kg,Sunflower Oil,5,L,5,Credit,0.00,,,,,,4299.75,4299.75
+Paid customer invoice,Invoice,Sale,,TODAY,Sharma General Store,Whole Wheat Atta,10,kg,,,,5,UPI,467.25,,,,,,467.25,0.00
+Customer receipt,Payment,Payment Received,,TODAY,Amaan Verma,,,,,,,,UPI,,2000.00,,"Part payment for sample invoice",,,,2299.75
+Supplier payment,Payment,Supplier Payment,,TODAY,National Suppliers,,,,,,,,Bank,,1000.00,,"Part payment to supplier",,,,3612.50
+Sample expense,Expense,Expense,,TODAY,,,,,,,,UPI,,850.00,General,"Electricity bill - sample",,,,,850.00
+Sale voucher,Voucher,,Sale,TODAY,Amaan Verma,,,,,,,,,,500.00,,,DEMO-SALE-001,"Sample sale reference",500.00,
+Purchase voucher,Voucher,,Purchase,TODAY,National Suppliers,,,,,,,,,,700.00,,,DEMO-PUR-001,"Sample purchase reference",700.00,

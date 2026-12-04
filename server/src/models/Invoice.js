@@ -3,7 +3,8 @@ import mongoose from "mongoose";
 const invoiceItemSchema = new mongoose.Schema({
   product: { type: mongoose.Schema.Types.ObjectId, ref: "Product", required: true },
   name: { type: String, trim: true, default: "" },
-  quantity: { type: Number, required: true, min: 1 },
+  quantity: { type: Number, required: true, min: Number.EPSILON },
+  unit: { type: String, default: "piece" },
   unitPricePaise: { type: Number, required: true, min: 0 },
   gstPercent: { type: Number, min: 0, max: 100, default: 0 },
   taxablePaise: { type: Number, min: 0, default: 0 },

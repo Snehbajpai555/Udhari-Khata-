@@ -3,6 +3,7 @@ import { z } from "zod";
 import Shop from "../models/Shop.js";
 import { requireAuth, requireShop, requireRole, requirePermission } from "../middlewares/auth.js";
 import { createShop, listShops, switchShop } from "../controllers/Shop.js";
+import { BUSINESS_TYPES } from "../config/businessTypes.js";
 
 const router = express.Router();
 
@@ -20,10 +21,11 @@ router.get("/current", requireShop, requirePermission("settings"), requireRole("
 router.patch("/current", requireShop, requirePermission("settings"), requireRole("Owner"), async (req, res, next) => {
   const parsed = z.object({
     name: z.string().trim().min(1).max(120),
-    businessType: z.enum(["manufacturer", "retailer", "wholesaler", "affiliate", "service", "other"]),
+    businessType: z.enum(BUSINESS_TYPES),
     phone: z.string().trim().max(20).optional().default(""),
     email: z.string().trim().email().optional().or(z.literal("")),
     address: z.string().trim().max(300).optional().default(""),
+    openingBalancePaise: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
   }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ success: false, message: "Invalid shop settings.", errors: parsed.error.flatten() });
   try {
