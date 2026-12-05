@@ -9,6 +9,7 @@ router.use(requireAuth, requireShop, requirePermission("inventory"));
 const supplierSchema = z.object({
   name: z.string().trim().min(1).max(120),
   phone: z.string().trim().max(20).optional().default(""),
+  gstin: z.string().trim().toUpperCase().max(15).optional().default(""),
   email: z.string().trim().email().optional().or(z.literal("")),
   address: z.string().trim().max(300).optional().default(""),
   outstandingPaise: z.number().int().nonnegative().optional().default(0),

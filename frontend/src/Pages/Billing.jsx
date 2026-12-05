@@ -445,7 +445,7 @@ export function BillingPanel({ onTransactionChanged }) {
         {selectedInvoice && <div className="invoice-print fixed inset-0 z-[100] overflow-y-auto bg-slate-950/40 p-4 sm:p-8">
           <article className="mx-auto max-w-3xl bg-white p-6 shadow-xl sm:p-10">
             <div className="flex items-start justify-between border-b border-slate-300 pb-5">
-              <div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-500">Bill / Tax Invoice</p><h2 className="mt-2 text-2xl font-bold text-[#172B4D]">{shopName}</h2><p className="mt-1 text-sm text-slate-500">Invoice {selectedInvoice.reference}</p></div>
+              <div><p className="text-xs font-bold uppercase tracking-[0.16em] text-slate-500">Bill / Tax Invoice</p><h2 className="mt-2 text-2xl font-bold text-[#172B4D]">{session?.user?.name || shopName}</h2><p className="mt-1 text-sm text-slate-500">Invoice {selectedInvoice.reference}</p></div>
               <button type="button" onClick={() => setSelectedInvoice(null)} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100" aria-label="Close invoice preview"><X size={18} /></button>
             </div>
             <div className="grid gap-4 py-5 text-sm sm:grid-cols-2"><p><span className="text-slate-500">Bill to</span><br /><strong>{selectedInvoice.customer?.name || 'Walk-in customer'}</strong></p><p className="sm:text-right"><span className="text-slate-500">Invoice date</span><br /><strong>{(selectedInvoice.invoiceDate || selectedInvoice.createdAt)?.slice(0, 10)}</strong></p></div>
