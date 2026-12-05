@@ -4,15 +4,7 @@ import PageHeader from '../Components/PageHeader'
 import Toast from '../Components/Toast'
 import { apiGet, apiPatch } from '../api/client'
 import { useAuth } from '../contexts/auth-context.js'
-
-const businessTypes = [
-  ['manufacturer', 'Manufacturer'],
-  ['retailer', 'Retailer'],
-  ['wholesaler', 'Wholesaler'],
-  ['affiliate', 'Affiliate'],
-  ['service', 'Service business'],
-  ['other', 'Other'],
-]
+import { businessTypes, getBusinessFeatures } from '../utils/businessTypes.js'
 
 export default function Settings() {
   const { updateShop } = useAuth()
@@ -29,6 +21,7 @@ export default function Settings() {
       phone: shop.phone || '',
       email: shop.email || '',
       address: shop.address || '',
+      openingBalance: ((shop.openingBalancePaise || 0) / 100).toFixed(2),
     })
   }
 
@@ -56,15 +49,30 @@ export default function Settings() {
 
   const save = async (event) => {
     event.preventDefault()
+    const openingBalancePaise = Math.round(Number(profile.openingBalance) * 100)
+    if (!Number.isFinite(Number(profile.openingBalance)) ||
+      Number(profile.openingBalance) < 0 ||
+      !Number.isSafeInteger(openingBalancePaise)) {
+      setToast('Enter a valid opening investment amount.')
+      return
+    }
     setSaving(true)
     try {
-      const result = await apiPatch('/api/shops/current', profile)
+      const shopDetails = {
+        name: profile.name,
+        businessType: profile.businessType,
+        phone: profile.phone,
+        email: profile.email,
+        address: profile.address,
+      }
+      const result = await apiPatch('/api/shops/current', { ...shopDetails, openingBalancePaise })
       setProfile({
         name: result.data.name,
         businessType: result.data.businessType,
         phone: result.data.phone || '',
         email: result.data.email || '',
         address: result.data.address || '',
+        openingBalance: ((result.data.openingBalancePaise || 0) / 100).toFixed(2),
       })
       updateShop(result.data)
       setToast('Shop information saved.')
@@ -89,9 +97,10 @@ export default function Settings() {
           <p className="mt-1 text-sm text-slate-500">These details are saved to this shop and shared with its authorized users.</p>
           <div className="mt-5 grid gap-4 sm:grid-cols-2">
             <label className="text-sm font-semibold text-slate-700">Shop name<input required maxLength="120" value={profile.name} onChange={(event) => setProfile({ ...profile, name: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
-            <label className="text-sm font-semibold text-slate-700">Business type<select value={profile.businessType} onChange={(event) => setProfile({ ...profile, businessType: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal">{businessTypes.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+            <label className="text-sm font-semibold text-slate-700">Business type<select value={profile.businessType} onChange={(event) => setProfile({ ...profile, businessType: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal">{businessTypes.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}</select><span className="mt-1 block text-xs font-normal text-slate-500">Main feature: {getBusinessFeatures(profile.businessType).mainFeature}. Changing this updates the business tools and inventory options shown in the app. Existing records are preserved if you switch types.</span></label>
             <label className="text-sm font-semibold text-slate-700">Business phone<input type="tel" maxLength="20" value={profile.phone} onChange={(event) => setProfile({ ...profile, phone: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
             <label className="text-sm font-semibold text-slate-700">Business email<input type="email" value={profile.email} onChange={(event) => setProfile({ ...profile, email: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+            <label className="text-sm font-semibold text-slate-700">Opening investment (₹)<input required type="number" min="0" step="0.01" value={profile.openingBalance} onChange={(event) => setProfile({ ...profile, openingBalance: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /><span className="mt-1 block text-xs font-normal text-slate-500">Starting cash in the business. It is added to actual cashbook receipts and reduced by payments and expenses.</span></label>
             <label className="sm:col-span-2 text-sm font-semibold text-slate-700">Business address<textarea rows="3" maxLength="300" value={profile.address} onChange={(event) => setProfile({ ...profile, address: event.target.value })} className="mt-1.5 w-full resize-none rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
           </div>
           <div className="mt-6 flex justify-end"><button type="submit" disabled={saving} className="rounded-lg bg-[#172B4D] px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50">{saving ? 'Saving…' : 'Save shop details'}</button></div>

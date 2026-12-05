@@ -4,12 +4,14 @@ import { Link, useNavigate } from 'react-router-dom'
 import AuthLayout from './AuthLayout.jsx'
 import { signup } from '../api/auth.js'
 import { useAuth } from '../contexts/auth-context.js'
+import { businessTypes, getBusinessFeatures } from '../utils/businessTypes.js'
 
 const Signup = () => {
   const navigate = useNavigate()
   const { setAuthenticatedSession } = useAuth()
   const [message, setMessage] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [selectedBusinessType, setSelectedBusinessType] = useState('')
 
   const handleSubmit = async (event) => {
     event.preventDefault()
@@ -24,6 +26,7 @@ const Signup = () => {
       phone: String(formData.get('phone') || '').trim(),
       role: String(formData.get('businessType') || ''),
       password: String(formData.get('password') || ''),
+      openingBalancePaise: Math.round(Number(formData.get('openingInvestment') || 0) * 100),
     }
 
     try {
@@ -110,15 +113,29 @@ const Signup = () => {
             name="businessType"
             defaultValue=""
             required
+            onChange={(event) => setSelectedBusinessType(event.target.value)}
             className="w-full appearance-none rounded-xl border border-[#3b3752] bg-[#201e36] px-4 py-3.5 text-sm text-white outline-none transition focus:border-[#8d7aff] focus:bg-[#24213e] focus:ring-4 focus:ring-[#7257ff]/20"
           >
             <option value="" disabled>Select a business type</option>
-            <option value="retailer">Retail</option>
-            <option value="wholesaler">Wholesale</option>
-            <option value="manufacturer">Manufacturing</option>
-            <option value="service">Services</option>
-            <option value="other">Other</option>
+            {businessTypes.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
           </select>
+          {selectedBusinessType && <p className="mt-1.5 text-xs text-[#aaa6bb]">Main feature: {getBusinessFeatures(selectedBusinessType).mainFeature}</p>}
+        </div>
+
+        <div>
+          <label htmlFor="signup-opening-investment" className="mb-2 block text-sm font-semibold text-[#e2dfeb]">
+            Opening investment (₹)
+          </label>
+          <input
+            id="signup-opening-investment"
+            name="openingInvestment"
+            type="number"
+            min="0"
+            step="0.01"
+            defaultValue="0"
+            className="w-full rounded-xl border border-[#3b3752] bg-[#201e36] px-4 py-3.5 text-sm text-white outline-none transition placeholder:text-[#aaa6bb] focus:border-[#8d7aff] focus:bg-[#24213e] focus:ring-4 focus:ring-[#7257ff]/20"
+          />
+          <p className="mt-1.5 text-xs text-[#aaa6bb]">Enter the money you are starting the business with. You can edit it later in shop settings.</p>
         </div>
 
         <div>

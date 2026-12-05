@@ -7,7 +7,15 @@ import { signAccessToken } from "../utils/tokens.js";
 const isEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
 export async function signup(req, res, next) {
-  const { name, businessName, email, password, role, phone } = req.body ?? {};
+  const {
+    name,
+    businessName,
+    email,
+    password,
+    role,
+    phone,
+    openingBalancePaise = 0,
+  } = req.body ?? {};
 
   if (
     typeof name !== "string" ||
@@ -21,15 +29,18 @@ export async function signup(req, res, next) {
     typeof password !== "string" ||
     password.length < 8 ||
     typeof role !== "string" ||
-    !User.schema.path("role").enumValues.includes(role)
+    !User.schema.path("role").enumValues.includes(role) ||
+    !Number.isSafeInteger(openingBalancePaise) ||
+    openingBalancePaise < 0
   ) {
     return res.status(400).json({
-      message: "Provide your name, business name, valid email, phone number, password of at least 8 characters, and valid role.",
+      message: "Provide valid account details and a non-negative opening investment amount.",
     });
   }
 
   const normalizedEmail = email.trim().toLowerCase();
   const normalizedPhone = phone.trim();
+  const lastLoginAt = new Date();
 
   try {
     const existingUser = await User.findOne({
@@ -48,6 +59,7 @@ export async function signup(req, res, next) {
       password: await hashPassword(password),
       role,
       phone: normalizedPhone,
+      lastLoginAt,
     });
 
     const shop = await Shop.create({
@@ -56,6 +68,8 @@ export async function signup(req, res, next) {
       businessType: role,
       phone: normalizedPhone,
       email: normalizedEmail,
+      openingBalancePaise,
+      lastLoginAt,
     });
 
     await Staff.create({

@@ -9,9 +9,27 @@ import { Dashboard } from "./Pages/Dashboard.jsx";
 import Parties from "./Pages/Parties.jsx";
 import Transaction from "./Pages/transaction.jsx";
 import Inventory from "./Pages/Inventory.jsx";
+import BusinessOperations from "./Pages/BusinessOperations.jsx";
 import Cashbook from "./Pages/Cashbook.jsx";
 import Reports from "./Pages/Reports.jsx";
 import Settings from "./Pages/Settings.jsx";
+import { getBusinessFeatures } from "./utils/businessTypes.js";
+
+function InventoryRoute() {
+  const { session } = useAuth();
+  const businessType = session?.shop?.businessType || session?.user?.role || "retailer";
+  return getBusinessFeatures(businessType).showInventory
+    ? <Inventory />
+    : <Navigate to="/transactions" replace />;
+}
+
+function BusinessOperationsRoute() {
+  const { session } = useAuth();
+  const businessType = session?.shop?.businessType || session?.user?.role || "retailer";
+  return getBusinessFeatures(businessType).operationType
+    ? <BusinessOperations />
+    : <Navigate to="/transactions" replace />;
+}
 
 function ProtectedRoute({ children }) {
   const { isAuthenticated, loading } = useAuth();
@@ -40,7 +58,8 @@ function App() {
             <Route path="/parties" element={<ProtectedRoute><Parties /></ProtectedRoute>} />
             <Route path="/customers" element={<ProtectedRoute><Navigate to="/parties?type=debtor" replace /></ProtectedRoute>} />
             <Route path="/transactions" element={<ProtectedRoute><Transaction /></ProtectedRoute>} />
-            <Route path="/inventory" element={<ProtectedRoute><Inventory /></ProtectedRoute>} />
+            <Route path="/inventory" element={<ProtectedRoute><InventoryRoute /></ProtectedRoute>} />
+            <Route path="/business-operations" element={<ProtectedRoute><BusinessOperationsRoute /></ProtectedRoute>} />
             <Route path="/billing" element={<ProtectedRoute><Navigate to="/transactions?view=billing" replace /></ProtectedRoute>} />
             <Route path="/cashbook" element={<ProtectedRoute><Cashbook /></ProtectedRoute>} />
             <Route path="/suppliers" element={<ProtectedRoute><Navigate to="/parties?type=creditor" replace /></ProtectedRoute>} />

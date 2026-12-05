@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { BUSINESS_TYPES } from "../config/businessTypes.js";
 
 const userSchema = new mongoose.Schema(
   {
@@ -30,14 +31,7 @@ const userSchema = new mongoose.Schema(
     role: {
       type: String,
       required: true,
-      enum: [
-        "manufacturer",
-        "retailer",
-        "wholesaler",
-        "affiliate",
-        "service",
-        "other",
-      ],
+      enum: BUSINESS_TYPES,
     },
     phone: {
       type: String,
@@ -45,6 +39,7 @@ const userSchema = new mongoose.Schema(
       unique: true,
       trim: true,
     },
+    lastLoginAt: { type: Date, default: null },
   },
   {
     timestamps: true,

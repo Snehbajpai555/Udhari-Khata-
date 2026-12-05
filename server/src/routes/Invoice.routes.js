@@ -23,7 +23,7 @@ router.get("/", async (req, res, next) => {
     const [data, total] = await Promise.all([
       Invoice.find(query)
         .populate("customer", "name phone")
-        .populate("items.product", "name sku")
+        .populate("items.product", "name unit")
         .sort({ invoiceDate: -1, createdAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit)

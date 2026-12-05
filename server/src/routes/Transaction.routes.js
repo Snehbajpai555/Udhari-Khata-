@@ -5,6 +5,7 @@ import Invoice from "../models/Invoice.js";
 import Payment from "../models/Payment.js";
 import StockMovement from "../models/StockMovement.js";
 import { requireAuth, requireShop, requireRole, requirePermission } from "../middlewares/auth.js";
+import { PRODUCT_UNITS } from "../utils/productUnits.js";
 import {
   createCredit,
   createPayment,
@@ -26,7 +27,8 @@ const receiptMethod = z.enum(["Cash", "UPI", "Bank", "Cheque"]);
 const idempotencyKeySchema = z.string().trim().min(1).max(120).optional();
 const saleItemSchema = z.object({
   productId: z.string().min(1),
-  quantity: z.number().int().min(1).max(1000000),
+  quantity: z.number().finite().positive().max(1000000000),
+  unit: z.enum(PRODUCT_UNITS).optional(),
   unitPricePaise: paise.optional(),
   gstPercent: z.number().min(0).max(100).multipleOf(0.01).optional().default(0),
 });
@@ -67,7 +69,13 @@ router.get("/", async (req, res, next) => {
       }
     }
     const [items, total] = await Promise.all([
-      Transaction.find(query).populate("customer supplier").sort({ transactionDate: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      Transaction.find(query)
+        .populate("customer supplier")
+        .populate("businessOperation", "partyName title")
+        .sort({ transactionDate: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
       Transaction.countDocuments(query),
     ]);
     const detailTransactionIds = [
@@ -77,7 +85,7 @@ router.get("/", async (req, res, next) => {
     const [invoices, purchaseMovements, returnTransactions, payments] = await Promise.all([
       Invoice.find({ shop: req.shopId, transaction: { $in: detailTransactionIds } })
         .select("transaction items subtotalPaise gstPaise totalPaise amountPaidPaise returnedPaise")
-        .populate("items.product", "name")
+        .populate("items.product", "name unit")
         .lean(),
       StockMovement.find({
         shop: req.shopId,
@@ -85,7 +93,7 @@ router.get("/", async (req, res, next) => {
         type: "Purchase",
       })
         .select("transaction product productName quantity returnedQuantity unitCostPaise")
-        .populate("product", "name")
+        .populate("product", "name unit")
         .lean(),
       Transaction.find({
         shop: req.shopId,
@@ -104,6 +112,7 @@ router.get("/", async (req, res, next) => {
         productId: String(item.product?._id || item.product),
         name: item.name || item.product?.name || "Item",
         quantity: item.quantity,
+        unit: item.unit || item.product?.unit || "piece",
         returnableQuantity: item.quantity - (item.returnedQuantity || 0),
         returnedQuantity: item.returnedQuantity || 0,
         unitPricePaise: item.unitPricePaise,
@@ -136,9 +145,10 @@ router.get("/", async (req, res, next) => {
         productId: String(movement.product?._id || movement.product),
         name: movement.productName || movement.product?.name || "Item",
         quantity: movement.quantity,
+        unit: movement.product?.unit || "piece",
         returnableQuantity: movement.quantity - (movement.returnedQuantity || 0),
         unitPricePaise: movement.unitCostPaise || 0,
-        lineTotalPaise: movement.quantity * (movement.unitCostPaise || 0),
+        lineTotalPaise: Math.round(movement.quantity * (movement.unitCostPaise || 0)),
       });
       purchaseItemsByTransaction.set(key, transactionItems);
     }
@@ -155,6 +165,7 @@ router.get("/", async (req, res, next) => {
             productId: String(purchaseItem.product),
             name: purchaseItem.name || fallback?.name || "Item",
             quantity: purchaseItem.quantity,
+            unit: purchaseItem.unit || fallback?.unit || "piece",
             returnableQuantity: fallback?.returnableQuantity ?? purchaseItem.quantity,
             returnedQuantity: purchaseItem.quantity - (fallback?.returnableQuantity ?? purchaseItem.quantity),
             unitPricePaise: purchaseItem.unitPricePaise || 0,
@@ -281,7 +292,8 @@ router.post("/purchase", requireRole("Owner", "Manager"), async (req, res, next)
     paymentMethod: paymentMethod.optional(),
     items: z.array(z.object({
       productId: z.string().min(1),
-      quantity: z.number().int().min(1).max(1000000),
+      quantity: z.number().finite().positive().max(1000000000),
+      unit: z.enum(PRODUCT_UNITS).optional(),
       gstPercent: z.number().min(0).max(100).multipleOf(0.01).optional().default(0),
     })).min(1).max(100),
   });
@@ -360,7 +372,8 @@ router.patch("/:id", requireRole("Owner", "Manager"), async (req, res, next) => 
     description: z.string().trim().max(300),
     items: z.array(z.object({
       productId: z.string().regex(/^[a-f\d]{24}$/i),
-      quantity: z.number().int().min(1).max(1000000),
+      quantity: z.number().finite().positive().max(1000000000),
+      unit: z.enum(PRODUCT_UNITS).optional(),
       unitPricePaise: paise,
       gstPercent: z.number().min(0).max(100).multipleOf(0.01).default(0),
     })).min(1).max(100).optional(),
@@ -385,7 +398,7 @@ router.post("/:id/return", requireRole("Owner", "Manager"), async (req, res, nex
     items: z.array(z.object({
       lineIndex: z.number().int().nonnegative().optional(),
       productId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
-      quantity: z.number().int().min(1).max(1000000),
+      quantity: z.number().finite().positive().max(1000000000),
     }).refine((item) => (item.lineIndex !== undefined) !== (item.productId !== undefined))).min(1).max(100),
     paymentMethod: receiptMethod.optional().default("Cash"),
   }).safeParse(req.body);

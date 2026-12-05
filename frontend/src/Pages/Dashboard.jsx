@@ -13,6 +13,8 @@ import {
 import AppLayout from '../Components/AppLayout'
 import MetricCard from '../Components/MetricCard'
 import { apiGet } from '../api/client'
+import { useAuth } from '../contexts/auth-context.js'
+import { getBusinessFeatures } from '../utils/businessTypes.js'
 
 const money = (paise) => `₹ ${(paise / 100).toLocaleString('en-IN')}`
 const dateKey = (date) => {
@@ -24,6 +26,9 @@ const dateKey = (date) => {
 
 export const Dashboard = () => {
   const navigate = useNavigate()
+  const { session } = useAuth()
+  const businessType = session?.shop?.businessType || session?.user?.role || 'retailer'
+  const businessFeature = getBusinessFeatures(businessType)
   const [period, setPeriod] = useState('Today')
   const [summary, setSummary] = useState(null)
   const [activity, setActivity] = useState([])
@@ -108,11 +113,12 @@ export const Dashboard = () => {
               ))}
             </div>
           </div>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
             <MetricCard label="Sales" value={loading ? '…' : summary ? money(summary.salesPaise) : '—'} caption="Recorded completed sales" icon={ReceiptText} />
             <MetricCard label="Money received" value={loading ? '…' : summary ? money(summary.receivedPaise) : '—'} caption="Recorded payments" icon={ArrowDownLeft} />
             <MetricCard label="Customer credit" value={loading ? '…' : summary ? money(summary.customerOutstandingPaise) : '—'} caption="Outstanding balance" icon={WalletCards} />
             <MetricCard label="Expenses" value={loading ? '…' : summary ? money(summary.expensesPaise) : '—'} caption="Recorded expenses" icon={ArrowUpRight} />
+            <MetricCard label="Net profit" value={loading ? '…' : summary ? money(summary.netProfitPaise) : '—'} caption="After other income, expenses, and vouchers" icon={ArrowUpRight} />
           </div>
           {error && <p role="alert" className="mt-3 text-sm text-red-600">{error}</p>}
         </section>
@@ -188,11 +194,11 @@ export const Dashboard = () => {
         <section className="grid gap-4 sm:grid-cols-2">
           <button
             type="button"
-            onClick={() => navigate('/inventory')}
+            onClick={() => navigate(businessFeature.showInventory ? '/inventory' : '/business-operations')}
             className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-[#159A8A]"
           >
             <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-[#172B4D]"><Package size={18} /></span>
-            <span><span className="block text-sm font-bold text-[#172B4D]">Low-stock products</span><span className="mt-1 block text-xs text-slate-500">Review inventory levels</span></span>
+            <span><span className="block text-sm font-bold text-[#172B4D]">{businessFeature.showInventory ? 'Low-stock products' : businessFeature.operationLabel}</span><span className="mt-1 block text-xs text-slate-500">{businessFeature.showInventory ? 'Review inventory levels' : businessFeature.mainFeature}</span></span>
           </button>
           <button
             type="button"

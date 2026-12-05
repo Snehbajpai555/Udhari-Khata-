@@ -9,6 +9,8 @@ import Expense from "../models/Expense.js";
 import Invoice from "../models/Invoice.js";
 import Payment from "../models/Payment.js";
 import Counter from "../models/Counter.js";
+import BusinessOperation from "../models/BusinessOperation.js";
+import { isValidUnitQuantity } from "../utils/productUnits.js";
 
 function calculateGstPaise(taxablePaise, gstPercent) {
   const rateBasisPoints = BigInt(Math.round(gstPercent * 100));
@@ -268,7 +270,10 @@ export async function createSale({ shopId, actorId, customerId, items, amountPai
       for (const [productId, quantity] of quantities) {
         const product = await Product.findOne({ _id: productId, shop: shopId }).session(session);
         if (!product) throw Object.assign(new Error("Product not found in this shop."), { statusCode: 404 });
-        if (product.stock < quantity) throw Object.assign(new Error(`Insufficient stock for ${product.name}.`), { statusCode: 422 });
+        if (!isValidUnitQuantity(quantity, product.unit || "piece")) {
+          throw Object.assign(new Error(`Quantity must match the unit for ${product.name}.`), { statusCode: 422 });
+        }
+        if (product.stock + 1e-9 < quantity) throw Object.assign(new Error(`Insufficient stock for ${product.name}.`), { statusCode: 422 });
         resolvedItems.push({ product, quantity });
       }
       const productById = new Map(
@@ -277,8 +282,11 @@ export async function createSale({ shopId, actorId, customerId, items, amountPai
       const invoiceItems = items.map((item) => {
         const product = productById.get(item.productId);
         if (!product) throw Object.assign(new Error("Product not found in this shop."), { statusCode: 404 });
+        if (item.unit && item.unit !== (product.unit || "piece")) {
+          throw Object.assign(new Error(`Submit ${product.name} quantities in ${product.unit || "piece"}.`), { statusCode: 422 });
+        }
         const unitPricePaise = item.unitPricePaise ?? product.sellingPricePaise;
-        const lineTaxablePaise = unitPricePaise * item.quantity;
+        const lineTaxablePaise = Math.round(unitPricePaise * item.quantity);
         assertSafeInvoiceTotal(lineTaxablePaise);
         const lineGstPaise = calculateGstPaise(lineTaxablePaise, item.gstPercent || 0);
         const lineTotalPaise = lineTaxablePaise + lineGstPaise;
@@ -291,6 +299,7 @@ export async function createSale({ shopId, actorId, customerId, items, amountPai
           product: product._id,
           name: product.name,
           quantity: item.quantity,
+          unit: product.unit || "piece",
           unitPricePaise,
           gstPercent: item.gstPercent || 0,
           taxablePaise: lineTaxablePaise,
@@ -360,7 +369,7 @@ export async function createSale({ shopId, actorId, customerId, items, amountPai
       }], { session });
 
       for (const item of resolvedItems) {
-        item.product.stock -= item.quantity;
+        item.product.stock = Math.max(0, item.product.stock - item.quantity);
         await item.product.save({ session });
         await StockMovement.create([{
           shop: shopId,
@@ -416,12 +425,18 @@ export async function createPurchase({ shopId, actorId, supplierId, items, amoun
       for (const [productId, quantity] of quantities) {
         const product = await Product.findOne({ _id: productId, shop: shopId }).session(session);
         if (!product) throw Object.assign(new Error("Product not found in this shop."), { statusCode: 404 });
+        if (!isValidUnitQuantity(quantity, product.unit || "piece")) {
+          throw Object.assign(new Error(`Quantity must match the unit for ${product.name}.`), { statusCode: 422 });
+        }
         resolvedItems.push({ product, quantity });
       }
       const transactionItems = items.map((item) => {
         const resolved = resolvedItems.find(({ product }) => String(product._id) === item.productId);
         if (!resolved) throw Object.assign(new Error("Product not found in this shop."), { statusCode: 404 });
-        const taxablePaise = resolved.product.purchasePricePaise * item.quantity;
+        if (item.unit && item.unit !== (resolved.product.unit || "piece")) {
+          throw Object.assign(new Error(`Submit ${resolved.product.name} quantities in ${resolved.product.unit || "piece"}.`), { statusCode: 422 });
+        }
+        const taxablePaise = Math.round(resolved.product.purchasePricePaise * item.quantity);
         const lineGstPaise = calculateGstPaise(taxablePaise, item.gstPercent || 0);
         const lineTotalPaise = taxablePaise + lineGstPaise;
         assertSafeInvoiceTotal(lineTotalPaise);
@@ -433,6 +448,7 @@ export async function createPurchase({ shopId, actorId, supplierId, items, amoun
           product: resolved.product._id,
           name: resolved.product.name,
           quantity: item.quantity,
+          unit: resolved.product.unit || "piece",
           unitPricePaise: resolved.product.purchasePricePaise,
           gstPercent: item.gstPercent || 0,
           gstPaise: lineGstPaise,
@@ -543,16 +559,22 @@ export async function createReturn({ shopId, actorId, transactionId, items, paym
           }
           seenLines.add(requestedItem.lineIndex);
           const remainingQuantity = item.quantity - (item.returnedQuantity || 0);
-          if (requestedItem.quantity > remainingQuantity) {
+          if (requestedItem.quantity > remainingQuantity + 1e-9) {
             throw Object.assign(new Error(`Return quantity exceeds the remaining quantity for ${item.name}.`), { statusCode: 422 });
+          }
+          const product = await Product.findOne({ _id: item.product, shop: shopId }).session(session);
+          if (!product) throw Object.assign(new Error(`Product ${item.name} no longer exists in this shop.`), { statusCode: 404 });
+          if (!isValidUnitQuantity(requestedItem.quantity, item.unit || product.unit || "piece")) {
+            throw Object.assign(new Error(`Return quantity must match the unit for ${item.name}.`), { statusCode: 422 });
           }
           const remainingPaise = item.lineTotalPaise - (item.returnedPaise || 0);
           const remainingGstPaise = item.gstPaise - (item.returnedGstPaise || 0);
-          const taxablePaise = item.unitPricePaise * requestedItem.quantity;
-          const lineGstPaise = requestedItem.quantity === remainingQuantity
+          const taxablePaise = Math.round(item.unitPricePaise * requestedItem.quantity);
+          const returnsRemainingQuantity = requestedItem.quantity >= remainingQuantity - 1e-9;
+          const lineGstPaise = returnsRemainingQuantity
             ? remainingGstPaise
             : calculateGstPaise(taxablePaise, item.gstPercent || 0);
-          const lineTotalPaise = requestedItem.quantity === remainingQuantity
+          const lineTotalPaise = returnsRemainingQuantity
             ? remainingPaise
             : Math.min(remainingPaise, taxablePaise + lineGstPaise);
           amountPaise += lineTotalPaise;
@@ -563,8 +585,6 @@ export async function createReturn({ shopId, actorId, transactionId, items, paym
           item.returnedPaise = (item.returnedPaise || 0) + lineTotalPaise;
           item.returnedGstPaise = (item.returnedGstPaise || 0) + lineGstPaise;
           invoiceLineUpdates.push({ lineIndex: requestedItem.lineIndex, quantity: requestedItem.quantity });
-          const product = await Product.findOne({ _id: item.product, shop: shopId }).session(session);
-          if (!product) throw Object.assign(new Error(`Product ${item.name} no longer exists in this shop.`), { statusCode: 404 });
           product.stock += requestedItem.quantity;
           await product.save({ session });
           stockUpdates.push({
@@ -577,6 +597,7 @@ export async function createReturn({ shopId, actorId, transactionId, items, paym
             product: item.product,
             name: item.name,
             quantity: requestedItem.quantity,
+            unit: item.unit || product.unit || "piece",
             lineIndex: requestedItem.lineIndex,
             unitPricePaise: item.unitPricePaise,
             gstPercent: item.gstPercent || 0,
@@ -679,19 +700,23 @@ export async function createReturn({ shopId, actorId, transactionId, items, paym
         }
         seenProducts.add(requestedItem.productId);
         const remainingQuantity = movement.quantity - (movement.returnedQuantity || 0);
-        if (requestedItem.quantity > remainingQuantity) {
+        if (requestedItem.quantity > remainingQuantity + 1e-9) {
           throw Object.assign(new Error(`Return quantity exceeds the remaining quantity for ${movement.productName || "item"}.`), { statusCode: 422 });
         }
         const product = await Product.findOne({ _id: movement.product, shop: shopId }).session(session);
         if (!product) throw Object.assign(new Error("A product on this purchase no longer exists in this shop."), { statusCode: 404 });
-        if (product.stock < requestedItem.quantity) {
+        if (!isValidUnitQuantity(requestedItem.quantity, product.unit || "piece")) {
+          throw Object.assign(new Error(`Return quantity must match the unit for ${movement.productName || product.name}.`), { statusCode: 422 });
+        }
+        if (product.stock + 1e-9 < requestedItem.quantity) {
           throw Object.assign(new Error(`Cannot return ${movement.productName || product.name}; current stock is too low.`), { statusCode: 422 });
         }
         const originalItem = (original.items || []).find((item) => String(item.product) === requestedItem.productId);
         const unitPricePaise = originalItem?.unitPricePaise ?? movement.unitCostPaise ?? 0;
         const gstPercent = originalItem?.gstPercent || 0;
-        const taxablePaise = requestedItem.quantity * unitPricePaise;
-        const lineGstPaise = requestedItem.quantity === remainingQuantity
+        const taxablePaise = Math.round(requestedItem.quantity * unitPricePaise);
+        const returnsRemainingQuantity = requestedItem.quantity >= remainingQuantity - 1e-9;
+        const lineGstPaise = returnsRemainingQuantity
           ? Math.max(originalItem?.gstPaise || 0, 0)
           : calculateGstPaise(taxablePaise, gstPercent);
         const lineTotalPaise = taxablePaise + lineGstPaise;
@@ -702,7 +727,7 @@ export async function createReturn({ shopId, actorId, transactionId, items, paym
         assertSafeInvoiceTotal(gstPaise);
         movement.returnedQuantity = (movement.returnedQuantity || 0) + requestedItem.quantity;
         await movement.save({ session });
-        product.stock -= requestedItem.quantity;
+        product.stock = Math.max(0, product.stock - requestedItem.quantity);
         await product.save({ session });
         const productName = movement.productName || product.name;
         stockUpdates.push({ product, quantity: requestedItem.quantity, productName, unitCostPaise: movement.unitCostPaise || 0 });
@@ -710,6 +735,7 @@ export async function createReturn({ shopId, actorId, transactionId, items, paym
           product: product._id,
           name: productName,
           quantity: requestedItem.quantity,
+          unit: product.unit || "piece",
           unitPricePaise,
           gstPercent,
           gstPaise: lineGstPaise,
@@ -918,7 +944,13 @@ async function updateBillItems({ transaction, shopId, actorId, items, session })
   let gstPaise = 0;
   const updatedItems = items.map((item) => {
     const product = productById.get(item.productId);
-    const taxablePaise = item.unitPricePaise * item.quantity;
+    if (item.unit && item.unit !== (product.unit || "piece")) {
+      throw Object.assign(new Error(`Submit ${product.name} quantities in ${product.unit || "piece"}.`), { statusCode: 422 });
+    }
+    if (!isValidUnitQuantity(item.quantity, product.unit || "piece")) {
+      throw Object.assign(new Error(`Quantity must match the unit for ${product.name}.`), { statusCode: 422 });
+    }
+    const taxablePaise = Math.round(item.unitPricePaise * item.quantity);
     assertSafeInvoiceTotal(taxablePaise);
     const itemGstPaise = calculateGstPaise(taxablePaise, item.gstPercent);
     const lineTotalPaise = taxablePaise + itemGstPaise;
@@ -931,6 +963,7 @@ async function updateBillItems({ transaction, shopId, actorId, items, session })
       product: product._id,
       name: product.name,
       quantity: item.quantity,
+      unit: product.unit || "piece",
       unitPricePaise: item.unitPricePaise,
       gstPercent: item.gstPercent,
       gstPaise: itemGstPaise,
@@ -976,10 +1009,10 @@ async function updateBillItems({ transaction, shopId, actorId, items, session })
         || await Product.findOne({ _id: productId, shop: shopId }).session(session);
       if (!product) throw Object.assign(new Error("A product on this sale is unavailable."), { statusCode: 404 });
       const stockChange = (oldQuantities.get(productId) || 0) - (newQuantities.get(productId) || 0);
-      if (product.stock + stockChange < 0) {
+      if (product.stock + stockChange < -1e-9) {
         throw Object.assign(new Error(`Cannot reduce stock for ${product.name}; later sales have used it.`), { statusCode: 422 });
       }
-      product.stock += stockChange;
+      product.stock = Math.max(0, product.stock + stockChange);
       await product.save({ session });
       const movement = movementByProduct.get(productId);
       const nextQuantity = newQuantities.get(productId) || 0;
@@ -1029,9 +1062,10 @@ async function updateBillItems({ transaction, shopId, actorId, items, session })
       product: item.product,
       name: item.name,
       quantity: item.quantity,
+      unit: item.unit || "piece",
       unitPricePaise: item.unitPricePaise,
       gstPercent: item.gstPercent,
-      taxablePaise: item.unitPricePaise * item.quantity,
+      taxablePaise: Math.round(item.unitPricePaise * item.quantity),
       gstPaise: item.gstPaise,
       lineTotalPaise: item.lineTotalPaise,
     }));
@@ -1069,10 +1103,10 @@ async function updateBillItems({ transaction, shopId, actorId, items, session })
         || await Product.findOne({ _id: productId, shop: shopId }).session(session);
       if (!product) throw Object.assign(new Error("A product on this purchase is unavailable."), { statusCode: 404 });
       const stockChange = (newQuantities.get(productId) || 0) - (oldQuantities.get(productId) || 0);
-      if (product.stock + stockChange < 0) {
+      if (product.stock + stockChange < -1e-9) {
         throw Object.assign(new Error(`Cannot reduce stock for ${product.name}; later transactions have used it.`), { statusCode: 422 });
       }
-      product.stock += stockChange;
+      product.stock = Math.max(0, product.stock + stockChange);
       await product.save({ session });
       const movement = movementByProduct.get(productId);
       const nextItem = updatedItems.find((item) => String(item.product) === productId);
@@ -1104,6 +1138,279 @@ async function updateBillItems({ transaction, shopId, actorId, items, session })
   transaction.items = updatedItems;
   transaction.amountPaise = totalPaise;
   transaction.gstPaise = gstPaise;
+}
+
+export async function updateCashbookEntry({ shopId, actorId, transactionId, transactionDate, description, amountPaise, paymentMethod, ipAddress }) {
+  const session = await mongoose.startSession();
+  try {
+    let updated;
+    await session.withTransaction(async () => {
+      const transaction = await Transaction.findOne({ _id: transactionId, shop: shopId }).session(session);
+      if (!transaction) throw Object.assign(new Error("Transaction not found in this shop."), { statusCode: 404 });
+      if (transaction.status !== "Completed") {
+        throw Object.assign(new Error("Only completed transactions can be edited."), { statusCode: 409 });
+      }
+
+      const supportedTypes = ["Cash Sale", "Purchase", "Payment Received", "Supplier Payment", "Expense"];
+      if (!supportedTypes.includes(transaction.type)) {
+        throw Object.assign(new Error("This cashbook entry cannot be edited."), { statusCode: 422 });
+      }
+
+      const amountIsPaidPortion = ["Cash Sale", "Purchase"].includes(transaction.type);
+      const currentAmountPaise = amountIsPaidPortion
+        ? transaction.amountPaidPaise || 0
+        : transaction.amountPaise;
+      const amountChanged = amountPaise !== currentAmountPaise;
+      const nextPaymentMethod = amountIsPaidPortion && amountPaise === 0 ? "Credit" : paymentMethod;
+      if (!Number.isSafeInteger(amountPaise) || amountPaise < 0 ||
+        (!amountIsPaidPortion && amountPaise === 0) ||
+        (nextPaymentMethod === "Credit" && amountPaise > 0)) {
+        throw Object.assign(new Error("Enter a valid payment amount and account."), { statusCode: 422 });
+      }
+
+      const before = {
+        transactionDate: transaction.transactionDate,
+        description: transaction.description,
+        amountPaise: transaction.amountPaise,
+        amountPaidPaise: transaction.amountPaidPaise,
+        paymentMethod: transaction.paymentMethod,
+      };
+
+      if (transaction.type === "Cash Sale") {
+        const invoice = await Invoice.findOne({ shop: shopId, transaction: transaction._id }).session(session);
+        if (!invoice) throw Object.assign(new Error("The invoice for this cashbook entry could not be found."), { statusCode: 404 });
+        const customer = transaction.customer
+          ? await Customer.findOne({ _id: transaction.customer, shop: shopId }).session(session)
+          : null;
+        if (transaction.customer && !customer) {
+          throw Object.assign(new Error("The customer for this invoice could not be found."), { statusCode: 404 });
+        }
+        if (amountChanged) {
+          if (transaction.returnedPaise > 0) {
+            throw Object.assign(new Error("The payment amount cannot be edited after a return has been recorded."), { statusCode: 409 });
+          }
+          const netTotalPaise = invoice.totalPaise - (invoice.returnedPaise || 0);
+          if (amountPaise > netTotalPaise) {
+            throw Object.assign(new Error("The payment amount cannot exceed the invoice total."), { statusCode: 422 });
+          }
+          if (amountPaise < netTotalPaise && !customer) {
+            throw Object.assign(new Error("A customer is required when the invoice has a balance due."), { statusCode: 422 });
+          }
+          const nextInvoicePaidPaise = invoice.amountPaidPaise + amountPaise - currentAmountPaise;
+          if (nextInvoicePaidPaise < 0 || nextInvoicePaidPaise > netTotalPaise) {
+            throw Object.assign(new Error("This payment cannot be changed because later receipts or returns depend on it."), { statusCode: 422 });
+          }
+          if (customer) {
+            const nextOutstandingPaise = customer.outstandingPaise + currentAmountPaise - amountPaise;
+            if (nextOutstandingPaise < 0) {
+              throw Object.assign(new Error("The customer balance is too low to increase this payment amount."), { statusCode: 422 });
+            }
+            if (customer.creditLimitPaise > 0 && nextOutstandingPaise > customer.creditLimitPaise) {
+              throw Object.assign(new Error("This change would exceed the customer's credit limit."), { statusCode: 422 });
+            }
+            customer.outstandingPaise = nextOutstandingPaise;
+            await customer.save({ session });
+          }
+          invoice.amountPaidPaise = nextInvoicePaidPaise;
+          refreshInvoiceStatus(invoice);
+        }
+        invoice.paymentMethod = nextPaymentMethod;
+        await invoice.save({ session });
+
+        const payment = customer
+          ? await Payment.findOne({ shop: shopId, transaction: transaction._id, partyType: "Customer" }).session(session)
+          : null;
+        if (customer && amountPaise > 0) {
+          if (payment) {
+            payment.amountPaise = amountPaise;
+            payment.method = nextPaymentMethod;
+            payment.status = "Completed";
+            await payment.save({ session });
+          } else {
+            await Payment.create([{
+              shop: shopId,
+              transaction: transaction._id,
+              partyType: "Customer",
+              party: customer._id,
+              amountPaise,
+              method: nextPaymentMethod,
+              createdBy: actorId,
+            }], { session });
+          }
+        } else if (payment) {
+          payment.status = "Reversed";
+          await payment.save({ session });
+        }
+        transaction.amountPaidPaise = amountPaise;
+      } else if (transaction.type === "Purchase") {
+        if (amountChanged) {
+          if (transaction.returnedPaise > 0) {
+            throw Object.assign(new Error("The payment amount cannot be edited after a return has been recorded."), { statusCode: 409 });
+          }
+          if (amountPaise > transaction.amountPaise) {
+            throw Object.assign(new Error("The payment amount cannot exceed the purchase total."), { statusCode: 422 });
+          }
+          const supplier = await Supplier.findOne({ _id: transaction.supplier, shop: shopId }).session(session);
+          if (!supplier) throw Object.assign(new Error("The supplier for this purchase could not be found."), { statusCode: 404 });
+          const nextOutstandingPaise = supplier.outstandingPaise + currentAmountPaise - amountPaise;
+          if (nextOutstandingPaise < 0) {
+            throw Object.assign(new Error("The supplier balance is too low to increase this payment amount."), { statusCode: 422 });
+          }
+          supplier.outstandingPaise = nextOutstandingPaise;
+          await supplier.save({ session });
+          transaction.amountPaidPaise = amountPaise;
+        }
+      } else if (transaction.type === "Payment Received") {
+        const customer = await Customer.findOne({ _id: transaction.customer, shop: shopId }).session(session);
+        if (!customer) throw Object.assign(new Error("The customer for this payment could not be found."), { statusCode: 404 });
+        const payment = await Payment.findOne({
+          shop: shopId,
+          transaction: transaction._id,
+          partyType: "Customer",
+          party: customer._id,
+          status: "Completed",
+        }).session(session);
+        if (!payment) throw Object.assign(new Error("The linked payment record could not be found."), { statusCode: 409 });
+
+        if (amountChanged) {
+          const nextOutstandingPaise = customer.outstandingPaise + currentAmountPaise - amountPaise;
+          if (nextOutstandingPaise < 0) {
+            throw Object.assign(new Error("The customer balance is too low to increase this payment amount."), { statusCode: 422 });
+          }
+          if (customer.creditLimitPaise > 0 && nextOutstandingPaise > customer.creditLimitPaise) {
+            throw Object.assign(new Error("This change would exceed the customer's credit limit."), { statusCode: 422 });
+          }
+
+          const allocations = (payment.allocations || []).map((allocation) => ({
+            invoice: allocation.invoice,
+            amountPaise: allocation.amountPaise,
+          }));
+          const allocatedPaise = allocations.reduce((total, allocation) => total + allocation.amountPaise, 0);
+          if (allocatedPaise > currentAmountPaise) {
+            throw Object.assign(new Error("The linked invoice allocations are inconsistent with this payment."), { statusCode: 409 });
+          }
+          if (amountPaise < currentAmountPaise) {
+            let remainingReductionPaise = currentAmountPaise - amountPaise;
+            for (let index = allocations.length - 1; index >= 0 && remainingReductionPaise > 0; index -= 1) {
+              const allocation = allocations[index];
+              const reductionPaise = Math.min(allocation.amountPaise, remainingReductionPaise);
+              const invoice = await Invoice.findOne({ _id: allocation.invoice, shop: shopId }).session(session);
+              if (!invoice) throw Object.assign(new Error("An invoice allocated to this payment could not be found."), { statusCode: 404 });
+              if (invoice.amountPaidPaise < reductionPaise) {
+                throw Object.assign(new Error("This payment cannot be reduced because its invoice allocation has changed."), { statusCode: 409 });
+              }
+              invoice.amountPaidPaise -= reductionPaise;
+              refreshInvoiceStatus(invoice);
+              await invoice.save({ session });
+              allocation.amountPaise -= reductionPaise;
+              remainingReductionPaise -= reductionPaise;
+            }
+            if (remainingReductionPaise > currentAmountPaise - allocatedPaise) {
+              throw Object.assign(new Error("The payment amount cannot be reduced below its current invoice allocations."), { statusCode: 409 });
+            }
+          } else {
+            let remainingIncreasePaise = amountPaise - currentAmountPaise;
+            const openInvoices = await Invoice.find({
+              shop: shopId,
+              customer: customer._id,
+              status: { $in: ["Unpaid", "Partial", "Partially Returned"] },
+            }).sort({ invoiceDate: 1, createdAt: 1 }).session(session);
+            for (const invoice of openInvoices) {
+              if (remainingIncreasePaise <= 0) break;
+              const duePaise = invoice.totalPaise - (invoice.returnedPaise || 0) - invoice.amountPaidPaise;
+              const allocationPaise = Math.min(Math.max(duePaise, 0), remainingIncreasePaise);
+              if (allocationPaise <= 0) continue;
+              invoice.amountPaidPaise += allocationPaise;
+              refreshInvoiceStatus(invoice);
+              await invoice.save({ session });
+              const existingAllocation = allocations.find((allocation) => String(allocation.invoice) === String(invoice._id));
+              if (existingAllocation) existingAllocation.amountPaise += allocationPaise;
+              else allocations.push({ invoice: invoice._id, amountPaise: allocationPaise });
+              remainingIncreasePaise -= allocationPaise;
+            }
+          }
+          customer.outstandingPaise = nextOutstandingPaise;
+          await customer.save({ session });
+          payment.amountPaise = amountPaise;
+          payment.allocations = allocations.filter((allocation) => allocation.amountPaise > 0);
+          transaction.amountPaise = amountPaise;
+          transaction.amountPaidPaise = amountPaise;
+        }
+        payment.method = paymentMethod;
+        await payment.save({ session });
+      } else if (transaction.type === "Supplier Payment") {
+        const supplier = await Supplier.findOne({ _id: transaction.supplier, shop: shopId }).session(session);
+        if (!supplier) throw Object.assign(new Error("The supplier for this payment could not be found."), { statusCode: 404 });
+        const payment = await Payment.findOne({
+          shop: shopId,
+          transaction: transaction._id,
+          partyType: "Supplier",
+          party: supplier._id,
+          status: "Completed",
+        }).session(session);
+        if (!payment) throw Object.assign(new Error("The linked payment record could not be found."), { statusCode: 409 });
+        if (amountChanged) {
+          const nextOutstandingPaise = supplier.outstandingPaise + currentAmountPaise - amountPaise;
+          if (nextOutstandingPaise < 0) {
+            throw Object.assign(new Error("The supplier balance is too low to increase this payment amount."), { statusCode: 422 });
+          }
+          supplier.outstandingPaise = nextOutstandingPaise;
+          await supplier.save({ session });
+          payment.amountPaise = amountPaise;
+          transaction.amountPaise = amountPaise;
+          transaction.amountPaidPaise = amountPaise;
+        }
+        payment.method = paymentMethod;
+        await payment.save({ session });
+      } else if (transaction.type === "Expense") {
+        const expense = await Expense.findOne({ shop: shopId, transaction: transaction._id }).session(session);
+        if (!expense) throw Object.assign(new Error("The expense record for this cashbook entry could not be found."), { statusCode: 404 });
+        if (amountChanged) {
+          transaction.amountPaise = amountPaise;
+          transaction.amountPaidPaise = amountPaise;
+          expense.amountPaise = amountPaise;
+        }
+        expense.paymentMethod = paymentMethod;
+        expense.expenseDate = new Date(transactionDate);
+        expense.description = description;
+        await expense.save({ session });
+      }
+
+      transaction.transactionDate = new Date(transactionDate);
+      transaction.description = description;
+      transaction.paymentMethod = nextPaymentMethod;
+      await transaction.save({ session });
+
+      if (transaction.type === "Cash Sale") {
+        await Invoice.updateOne(
+          { shop: shopId, transaction: transaction._id },
+          { $set: { invoiceDate: transaction.transactionDate } },
+          { session },
+        );
+      }
+
+      await audit(session, {
+        shop: shopId,
+        actor: actorId,
+        action: "CASHBOOK_ENTRY_UPDATED",
+        entityType: "Transaction",
+        entityId: transaction._id,
+        before,
+        after: {
+          transactionDate: transaction.transactionDate,
+          description,
+          amountPaise: transaction.amountPaise,
+          amountPaidPaise: transaction.amountPaidPaise,
+          paymentMethod: transaction.paymentMethod,
+        },
+        ipAddress,
+      });
+      updated = transaction;
+    });
+    return updated;
+  } finally {
+    await session.endSession();
+  }
 }
 
 export async function updateTransactionMetadata({ shopId, actorId, transactionId, transactionDate, description, items, ipAddress }) {
@@ -1225,6 +1532,17 @@ export async function reverseTransaction({ shopId, actorId, transactionId, ipAdd
           }
         }
       }
+      if (original.type === "Business Receipt") {
+        const operation = await BusinessOperation.findOne({
+          shop: shopId,
+          cashTransaction: original._id,
+        }).session(session);
+        if (operation) {
+          operation.paidPaise = 0;
+          operation.cashTransaction = null;
+          await operation.save({ session });
+        }
+      }
       if (original.type === "Sales Return") {
         const invoice = await Invoice.findOne({
           shop: shopId,
@@ -1294,16 +1612,16 @@ export async function reverseTransaction({ shopId, actorId, transactionId, ipAdd
           if (!product) continue;
           if (original.type === "Cash Sale") product.stock += Math.abs(movement.quantity);
           if (original.type === "Purchase") {
-            if (product.stock < Math.abs(movement.quantity)) {
+            if (product.stock + 1e-9 < Math.abs(movement.quantity)) {
               throw Object.assign(new Error(`Cannot reverse this purchase because ${product.name} stock has since been sold.`), { statusCode: 422 });
             }
-            product.stock -= Math.abs(movement.quantity);
+            product.stock = Math.max(0, product.stock - Math.abs(movement.quantity));
           }
           if (original.type === "Sales Return") {
-            if (product.stock < Math.abs(movement.quantity)) {
+            if (product.stock + 1e-9 < Math.abs(movement.quantity)) {
               throw Object.assign(new Error(`Cannot reverse this return because ${product.name} stock has since been sold.`), { statusCode: 422 });
             }
-            product.stock -= Math.abs(movement.quantity);
+            product.stock = Math.max(0, product.stock - Math.abs(movement.quantity));
           }
           if (original.type === "Purchase Return") {
             product.stock += Math.abs(movement.quantity);

@@ -18,5 +18,6 @@ const staffSchema = new mongoose.Schema(
 );
 
 staffSchema.index({ shop: 1, user: 1 }, { unique: true });
+staffSchema.index({ role: 1, active: 1, user: 1 });
 
 export default mongoose.model("Staff", staffSchema);

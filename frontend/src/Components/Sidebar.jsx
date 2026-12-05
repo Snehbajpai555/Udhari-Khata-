@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/auth-context.js'
+import { getBusinessFeatures } from '../utils/businessTypes.js'
 
 const navigation = [
   {
@@ -31,11 +32,6 @@ const navigation = [
     label: 'Parties',
     path: '/parties',
     icon: Users,
-  },
-  {
-    label: 'Inventory',
-    path: '/inventory',
-    icon: Package,
   },
   {
     label: 'Cashbook',
@@ -56,6 +52,17 @@ const navigation = [
 
 export const SidebarContent = ({ collapsed = false, onNavigate, onCollapse, onLogout }) => {
   const location = useLocation()
+  const { session } = useAuth()
+  const businessType = session?.shop?.businessType || session?.user?.role || 'retailer'
+  const businessFeature = getBusinessFeatures(businessType)
+  const businessLinks = [
+    ...(businessFeature.showInventory
+      ? [{ label: businessFeature.inventoryTitle || 'Inventory', path: '/inventory', icon: Package }]
+      : []),
+    ...(businessFeature.operationType
+      ? [{ label: businessFeature.operationLabel, path: '/business-operations', icon: ShoppingBag }]
+      : []),
+  ]
 
   return (
     <div className="flex h-full flex-col">
@@ -86,26 +93,55 @@ export const SidebarContent = ({ collapsed = false, onNavigate, onCollapse, onLo
       <nav aria-label="Main navigation" className={`flex-1 space-y-1 overflow-y-auto py-5 ${collapsed ? 'px-2' : 'px-3'}`}>
         {navigation.map((item) => {
           const Icon = item.icon
-          const active = location.pathname === item.path
+          const active = location.pathname === item.path ||
+            (item.path === '/transactions' && businessLinks.some((link) => link.path === location.pathname))
 
           return (
-            <button
-              key={item.path}
-              type="button"
-              onClick={() => onNavigate(item.path)}
-              title={collapsed ? item.label : undefined}
-              aria-current={active ? 'page' : undefined}
-              className={`flex w-full items-center rounded-lg text-sm font-semibold transition ${
-                collapsed ? 'justify-center px-2 py-2.5' : 'gap-3 px-3 py-2.5'
-              } ${
-                active
-                  ? 'bg-[#159A8A] text-white'
-                  : 'text-slate-300 hover:bg-white/[0.07] hover:text-white'
-              }`}
-            >
-              <Icon size={18} strokeWidth={active ? 2.2 : 1.8} />
-              {!collapsed && <span>{item.label}</span>}
-            </button>
+            <div key={item.path}>
+              <button
+                type="button"
+                onClick={() => onNavigate(item.path)}
+                title={collapsed ? item.label : undefined}
+                aria-current={active ? 'page' : undefined}
+                className={`flex w-full items-center rounded-lg text-sm font-semibold transition ${
+                  collapsed ? 'justify-center px-2 py-2.5' : 'gap-3 px-3 py-2.5'
+                } ${
+                  active
+                    ? 'bg-[#159A8A] text-white'
+                    : 'text-slate-300 hover:bg-white/[0.07] hover:text-white'
+                }`}
+              >
+                <Icon size={18} strokeWidth={active ? 2.2 : 1.8} />
+                {!collapsed && <span>{item.label}</span>}
+              </button>
+              {item.path === '/transactions' && businessLinks.length > 0 && (
+                <div className={`mt-1 space-y-1 ${collapsed ? '' : 'ml-4 border-l border-[#334765] pl-2'}`}>
+                  {businessLinks.map((link) => {
+                    const LinkIcon = link.icon
+                    const linkActive = location.pathname === link.path
+                    return (
+                      <button
+                        key={link.path}
+                        type="button"
+                        onClick={() => onNavigate(link.path)}
+                        title={collapsed ? link.label : undefined}
+                        aria-current={linkActive ? 'page' : undefined}
+                        className={`flex w-full items-center rounded-lg py-2 text-xs font-semibold transition ${
+                          collapsed ? 'justify-center px-2' : 'gap-2 px-2'
+                        } ${
+                          linkActive
+                            ? 'bg-white/10 text-white'
+                            : 'text-slate-400 hover:bg-white/[0.07] hover:text-white'
+                        }`}
+                      >
+                        <LinkIcon size={16} />
+                        {!collapsed && <span>{link.label}</span>}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
           )
         })}
       </nav>

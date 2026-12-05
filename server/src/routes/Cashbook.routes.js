@@ -1,6 +1,9 @@
 import express from "express";
+import { z } from "zod";
 import Transaction from "../models/Transaction.js";
-import { requireAuth, requireShop, requirePermission } from "../middlewares/auth.js";
+import { requireAuth, requireShop, requirePermission, requireRole } from "../middlewares/auth.js";
+import { updateCashbookEntry } from "../services/ledgerService.js";
+import { getCurrentCashBalance } from "../services/cashBalanceService.js";
 
 const router = express.Router();
 router.use(requireAuth, requireShop, requirePermission("transactions"));
@@ -18,18 +21,25 @@ router.get("/", async (req, res, next) => {
       }
     }
 
-    const transactions = await Transaction.find(filter)
-      .populate("customer", "name")
-      .populate("supplier", "name")
-      .populate("reversalOf", "type amountPaise amountPaidPaise")
-      .sort({ transactionDate: -1 })
-      .limit(500)
-      .lean();
+    const [transactions, cashBalance] = await Promise.all([
+      Transaction.find(filter)
+        .populate("customer", "name outstandingPaise")
+        .populate("supplier", "name outstandingPaise")
+        .populate("businessOperation", "partyName title")
+        .populate("reversalOf", "type amountPaise amountPaidPaise")
+        .sort({ transactionDate: -1 })
+        .limit(500)
+        .lean(),
+      getCurrentCashBalance(req.shopId),
+    ]);
 
     const data = transactions.flatMap((transaction) => {
       let direction = null;
       let amountPaise = 0;
       if (transaction.type === "Payment Received") {
+        direction = "Received";
+        amountPaise = transaction.amountPaise;
+      } else if (transaction.type === "Business Receipt") {
         direction = "Received";
         amountPaise = transaction.amountPaise;
       } else if (transaction.type === "Cash Sale") {
@@ -49,7 +59,7 @@ router.get("/", async (req, res, next) => {
         amountPaise = transaction.amountPaise;
       } else if (transaction.type === "Reversal" && transaction.reversalOf) {
         const reversed = transaction.reversalOf;
-        if (["Cash Sale", "Payment Received", "Sales Return"].includes(reversed.type)) {
+        if (["Cash Sale", "Payment Received", "Business Receipt", "Sales Return"].includes(reversed.type)) {
           direction = "Paid";
           amountPaise = reversed.type === "Cash Sale" ? reversed.amountPaidPaise || 0 : reversed.amountPaise;
           if (reversed.type === "Sales Return") amountPaise = reversed.amountPaidPaise || 0;
@@ -62,15 +72,34 @@ router.get("/", async (req, res, next) => {
         }
       }
       if (!direction || amountPaise <= 0) return [];
+      const editable = ["Cash Sale", "Purchase", "Payment Received", "Supplier Payment", "Expense"]
+        .includes(transaction.type);
+      const amountEditable = !(
+        ["Cash Sale", "Purchase"].includes(transaction.type) &&
+        (transaction.returnedPaise || 0) > 0
+      );
+      const maxAmountPaise = transaction.type === "Cash Sale" || transaction.type === "Purchase"
+        ? transaction.amountPaise
+        : transaction.type === "Payment Received"
+          ? transaction.amountPaise + (transaction.customer?.outstandingPaise || 0)
+          : transaction.type === "Supplier Payment"
+            ? transaction.amountPaise + (transaction.supplier?.outstandingPaise || 0)
+            : null;
       return [{
         id: transaction._id,
         date: transaction.transactionDate,
         type: direction,
+        sourceType: transaction.type,
         description: transaction.description,
-        party: transaction.customer?.name || transaction.supplier?.name || "",
+        party: transaction.customer?.name || transaction.supplier?.name ||
+          transaction.businessOperation?.partyName || transaction.businessOperation?.title || "",
         account: transaction.paymentMethod,
         amountPaise,
         reference: transaction.reference,
+        editable,
+        amountEditable,
+        zeroAllowed: transaction.type === "Cash Sale" || transaction.type === "Purchase",
+        maxAmountPaise,
       }];
     });
 
@@ -84,17 +113,47 @@ router.get("/", async (req, res, next) => {
       return result;
     }, { receivedPaise: 0, paidPaise: 0, byMethod: {} });
     summary.netMovementPaise = summary.receivedPaise - summary.paidPaise;
+    summary.openingBalancePaise = cashBalance.openingBalancePaise;
+    summary.allTimeNetMovementPaise = cashBalance.allTimeNetMovementPaise;
+    summary.currentBalancePaise = cashBalance.currentBalancePaise;
+    summary.closingBalancePaise = summary.currentBalancePaise;
 
     return res.json({
       success: true,
       data,
       summary: {
         ...summary,
-        openingBalancePaise: null,
-        closingBalancePaise: null,
       },
     });
   } catch (error) {
+    return next(error);
+  }
+});
+
+router.patch("/:id", requireRole("Owner", "Manager"), async (req, res, next) => {
+  if (!/^[a-f\d]{24}$/i.test(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid transaction ID." });
+  }
+  const parsed = z.object({
+    transactionDate: z.string().datetime({ offset: true }),
+    description: z.string().trim().max(300),
+    amountPaise: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    paymentMethod: z.enum(["Cash", "UPI", "Bank", "Cheque"]),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: "Enter a valid date, description, amount, and account." });
+  }
+  try {
+    const data = await updateCashbookEntry({
+      shopId: req.shopId,
+      actorId: req.userId,
+      transactionId: req.params.id,
+      ipAddress: req.ip,
+      ...parsed.data,
+    });
+    return res.json({ success: true, data });
+  } catch (error) {
+    if (error?.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
     return next(error);
   }
 });

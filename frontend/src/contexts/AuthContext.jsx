@@ -34,7 +34,11 @@ export function AuthProvider({ children }) {
     let active = true
     getCurrentUser()
       .then((result) => {
-        if (active) setSession((current) => ({ ...current, user: result.user }))
+        if (active) setSession((current) => ({
+          ...current,
+          user: result.user,
+          shop: result.shop ? { ...current?.shop, ...result.shop } : current?.shop,
+        }))
       })
       .catch(() => {
         if (active) {
