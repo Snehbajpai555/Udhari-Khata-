@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
   BarChart3,
-  Bot,
   ChevronLeft,
   ChevronRight,
   CircleDollarSign,
@@ -47,11 +46,6 @@ const navigation = [
     label: 'Reports',
     path: '/reports',
     icon: BarChart3,
-  },
-  {
-    label: 'AI Assistant',
-    path: '/assistant',
-    icon: Bot,
   },
   {
     label: 'Settings',

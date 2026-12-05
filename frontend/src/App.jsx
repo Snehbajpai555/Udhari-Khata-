@@ -11,7 +11,6 @@ import Transaction from "./Pages/transaction.jsx";
 import Inventory from "./Pages/Inventory.jsx";
 import Cashbook from "./Pages/Cashbook.jsx";
 import Reports from "./Pages/Reports.jsx";
-import Assistant from "./Pages/Assistant.jsx";
 import Settings from "./Pages/Settings.jsx";
 
 function ProtectedRoute({ children }) {
@@ -46,7 +45,6 @@ function App() {
             <Route path="/cashbook" element={<ProtectedRoute><Cashbook /></ProtectedRoute>} />
             <Route path="/suppliers" element={<ProtectedRoute><Navigate to="/parties?type=creditor" replace /></ProtectedRoute>} />
             <Route path="/reports" element={<ProtectedRoute><Reports /></ProtectedRoute>} />
-            <Route path="/assistant" element={<ProtectedRoute><Assistant /></ProtectedRoute>} />
             <Route path="/settings" element={<ProtectedRoute><Settings /></ProtectedRoute>} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
