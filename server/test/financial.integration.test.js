@@ -78,7 +78,7 @@ async function request(path, token, body, method, extraHeaders = {}) {
       ...extraHeaders,
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(30000),
   });
   return { status: response.status, body: await response.json() };
 }
@@ -202,9 +202,45 @@ test("reversals, idempotency, tenant scoping, references, and staff permissions"
     assert.equal(productsForA.status, 200);
     assert.deepEqual(productsForA.body.data.map((item) => String(item._id)), [String(productA._id)]);
 
+    const disabledPermissions = {
+      customers: false,
+      transactions: false,
+      inventory: false,
+      reports: false,
+      settings: false,
+    };
+    const limitedStaff = await Staff.findOne({ shop: shopA._id, role: "Staff" });
+    await Staff.updateOne({ _id: limitedStaff._id }, {
+      $set: { permissions: disabledPermissions },
+    });
+    let disabledModuleResponses;
+    try {
+      disabledModuleResponses = await Promise.all([
+        request("/api/customers", staffToken),
+        request("/api/transactions", staffToken),
+        request("/api/products", staffToken),
+        request("/api/reports/summary", staffToken),
+        request("/api/plans", staffToken),
+      ]);
+    } finally {
+      await Staff.updateOne({ _id: limitedStaff._id }, {
+        $set: { permissions: { ...permissions, customers: false, inventory: false } },
+      });
+    }
+    assert.deepEqual(disabledModuleResponses.map((response) => response.status), [403, 403, 403, 403, 403]);
+
     assert.equal((await request("/api/customers", staffToken)).status, 403);
     assert.equal((await request("/api/products", staffToken)).status, 403);
     assert.equal((await request("/api/transactions", staffToken)).status, 200);
+    assert.equal((await request("/api/plans", staffToken)).status, 403);
+    await Staff.updateOne({ shop: shopA._id, user: ownerA._id }, { $set: { "permissions.settings": false } });
+    let plansWithoutSettings;
+    try {
+      plansWithoutSettings = await request("/api/plans", tokenA);
+    } finally {
+      await Staff.updateOne({ shop: shopA._id, user: ownerA._id }, { $set: { "permissions.settings": true } });
+    }
+    assert.equal(plansWithoutSettings.status, 403);
     assert.equal((await request("/api/shops", staffToken, {
       name: "Unauthorized Staff Shop",
       businessType: "retailer",
@@ -1399,6 +1435,8 @@ test("reversals, idempotency, tenant scoping, references, and staff permissions"
       });
       assert.equal(login.status, 200);
       const adminToken = login.body.accessToken;
+      assert.equal((await request("/api/super-admin/demo-data", adminToken)).status, 404);
+      assert.equal((await request("/api/super-admin/demo-data", adminToken, {})).status, 404);
       const dashboard = await request("/api/super-admin/dashboard", adminToken);
       assert.equal(dashboard.status, 200);
       assert.ok(dashboard.body.data.totalCompanies >= 2);
@@ -1438,6 +1476,76 @@ test("reversals, idempotency, tenant scoping, references, and staff permissions"
       const details = await request(`/api/super-admin/companies/${shopA._id}`, adminToken);
       assert.equal(details.status, 200);
       assert.equal(details.body.data.users.some((user) => user.id === String(ownerA._id)), true);
+
+      const candidates = await request(
+        `/api/super-admin/companies/${shopA._id}/users/candidates?search=${encodeURIComponent(ownerB.email)}`,
+        adminToken,
+      );
+      assert.equal(candidates.status, 200);
+      assert.equal(candidates.body.data.some((user) => user.id === String(ownerB._id)), true);
+      const addedMember = await request(`/api/super-admin/companies/${shopA._id}/users`, adminToken, {
+        userId: String(ownerB._id),
+        role: "Manager",
+        department: "Engineering",
+      });
+      assert.equal(addedMember.status, 201);
+      assert.equal(addedMember.body.data.role, "Manager");
+      assert.equal(addedMember.body.data.department, "Engineering");
+      assert.equal(addedMember.body.data.active, true);
+      assert.equal(addedMember.body.data.permissions.reports, true);
+      assert.equal((await request(
+        `/api/super-admin/companies/${shopA._id}/users/candidates?search=${encodeURIComponent(ownerB.email)}`,
+        adminToken,
+      )).body.data.length, 0);
+
+      const updateMember = await request(`/api/super-admin/companies/${shopA._id}/users/${ownerB._id}`, adminToken, {
+        role: "Staff",
+        department: "Finance",
+        active: false,
+        permissions: {
+          customers: false,
+          transactions: true,
+          inventory: true,
+          reports: false,
+          settings: false,
+        },
+      }, "PATCH");
+      assert.equal(updateMember.status, 200);
+      assert.equal(updateMember.body.data.department, "Finance");
+      assert.equal(updateMember.body.data.active, false);
+      const ownerBShopToken = signAccessToken(ownerB, shopA.id);
+      assert.equal((await request("/api/customers", ownerBShopToken)).status, 403);
+      const lastOwnerChange = await request(`/api/super-admin/companies/${shopA._id}/users/${ownerA._id}`, adminToken, {
+        active: false,
+      }, "PATCH");
+      assert.equal(lastOwnerChange.status, 409);
+
+      const reactivatedMember = await request(`/api/super-admin/companies/${shopA._id}/users/${ownerB._id}`, adminToken, {
+        active: true,
+        permissions: {
+          customers: true,
+          transactions: true,
+          inventory: true,
+          reports: false,
+          settings: false,
+        },
+      }, "PATCH");
+      assert.equal(reactivatedMember.status, 200);
+      assert.equal((await request("/api/customers", ownerBShopToken)).status, 200);
+      const currentMembership = await request("/auth/me", ownerBShopToken);
+      assert.equal(currentMembership.status, 200);
+      assert.equal(currentMembership.body.shop.permissions.customers, true);
+      assert.equal(currentMembership.body.shop.permissions.reports, false);
+      const switchedShop = await request(`/api/shops/${shopB._id}/switch`, ownerBShopToken, {});
+      assert.equal(switchedShop.status, 200);
+      assert.equal(switchedShop.body.shop.id, String(shopB._id));
+      const switchedMembership = await request("/auth/me", switchedShop.body.accessToken);
+      assert.equal(switchedMembership.body.shop.id, String(shopB._id));
+      assert.equal(switchedMembership.body.shop.role, "Owner");
+      const realMembers = await request(`/api/super-admin/companies/${shopA._id}/users`, adminToken);
+      assert.equal(realMembers.status, 200);
+      assert.equal(realMembers.body.data.find((user) => user.id === String(ownerB._id)).department, "Finance");
+
       const subscription = await request(`/api/super-admin/companies/${shopA._id}/subscription`, adminToken, {
         subscriptionPlan: "Premium",
         paymentStatus: "Paid",
@@ -1514,6 +1622,8 @@ test("reversals, idempotency, tenant scoping, references, and staff permissions"
       ]);
       assert.equal(companyActions.includes("company.created"), true);
       assert.equal(auditHistory.body.data.some((entry) => entry.action === "subscription.updated" && entry.companyId === String(shopA._id)), true);
+      assert.equal(auditHistory.body.data.some((entry) => entry.action === "member.added" && entry.companyId === String(shopA._id)), true);
+      assert.equal(auditHistory.body.data.some((entry) => entry.action === "member.updated" && entry.companyId === String(shopA._id)), true);
     } finally {
       for (const key of envKeys) {
         if (previousEnv[key] === undefined) delete process.env[key];

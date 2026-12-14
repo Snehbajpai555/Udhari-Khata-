@@ -72,17 +72,18 @@ export async function signup(req, res, next) {
       lastLoginAt,
     });
 
+    const permissions = {
+      customers: true,
+      transactions: true,
+      inventory: true,
+      reports: true,
+      settings: true,
+    };
     await Staff.create({
       shop: shop._id,
       user: user._id,
       role: "Owner",
-      permissions: {
-        customers: true,
-        transactions: true,
-        inventory: true,
-        reports: true,
-        settings: true,
-      },
+      permissions,
     });
 
     const accessToken = signAccessToken(user, shop.id);
@@ -91,7 +92,7 @@ export async function signup(req, res, next) {
       success: true,
       message: "Account created successfully.",
       accessToken,
-      shop: { id: shop.id, name: shop.name, businessType: shop.businessType },
+      shop: { id: shop.id, name: shop.name, businessType: shop.businessType, role: "Owner", permissions },
       user: {
         id: user.id,
         name: user.name,

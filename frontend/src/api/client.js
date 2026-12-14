@@ -35,7 +35,9 @@ export async function apiRequest(path, { method = 'GET', body, headers = {} } = 
     window.dispatchEvent(new Event('auth:unauthorized'))
   }
   if (!response.ok) {
-    throw new Error(data.message || 'The request could not be completed.')
+    const error = new Error(data.message || 'The request could not be completed.')
+    error.status = response.status
+    throw error
   }
   return data
 }

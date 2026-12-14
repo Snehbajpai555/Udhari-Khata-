@@ -1,17 +1,60 @@
 import { Bell, ChevronDown, Search } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { apiGet } from '../api/client'
+import { useAuth } from '../contexts/auth-context.js'
 
 const Header = ({ title, subtitle, shopName = 'My Business' }) => {
   const navigate = useNavigate()
+  const { session, switchShop } = useAuth()
   const [profileOpen, setProfileOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const [search, setSearch] = useState('')
+  const [shops, setShops] = useState([])
+  const [shopsLoading, setShopsLoading] = useState(false)
+  const [switchingShop, setSwitchingShop] = useState(false)
+  const [shopError, setShopError] = useState('')
+
+  useEffect(() => {
+    if (!profileOpen) return undefined
+    let active = true
+    apiGet('/api/shops')
+      .then((result) => { if (active) setShops(result.shops || []) })
+      .catch((error) => { if (active) setShopError(error.message) })
+      .finally(() => { if (active) setShopsLoading(false) })
+    return () => { active = false }
+  }, [profileOpen])
+
+  const selectShop = async (shop) => {
+    if (shop.id === session?.shop?.id) {
+      setProfileOpen(false)
+      return
+    }
+    setSwitchingShop(true)
+    setShopError('')
+    try {
+      await switchShop(shop.id)
+      setProfileOpen(false)
+      navigate('/dashboard')
+    } catch (error) {
+      setShopError(error.message)
+    } finally {
+      setSwitchingShop(false)
+    }
+  }
 
   const handleSearch = (event) => {
     event.preventDefault()
     const query = search.trim()
     if (query) navigate(`/transactions?q=${encodeURIComponent(query)}`)
+  }
+
+  const toggleProfile = () => {
+    if (!profileOpen) {
+      setShopsLoading(true)
+      setShopError('')
+    }
+    setProfileOpen((open) => !open)
   }
 
   return (
@@ -61,36 +104,45 @@ const Header = ({ title, subtitle, shopName = 'My Business' }) => {
         <div className="relative border-l border-slate-200 pl-2 sm:pl-4">
           <button
             type="button"
-            onClick={() => setProfileOpen((open) => !open)}
+            onClick={toggleProfile}
             aria-expanded={profileOpen}
             className="flex items-center gap-2 rounded-lg p-1.5 transition hover:bg-slate-50"
           >
             <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#E9F5F3] text-xs font-bold text-[#159A8A]">
-              MB
+              {(session?.user?.name || 'MB').split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase()}
             </span>
             <span className="hidden text-left sm:block">
               <span className="block text-xs font-bold text-slate-800">{shopName}</span>
-              <span className="block text-[11px] text-slate-500">Owner</span>
+              <span className="block text-[11px] capitalize text-slate-500">{session?.shop?.role || 'Owner'}</span>
             </span>
             <ChevronDown size={14} className="hidden text-slate-400 sm:block" />
           </button>
 
           {profileOpen && (
-            <div className="absolute right-0 top-[52px] w-52 rounded-lg border border-slate-200 bg-white p-1.5 shadow-lg">
-              <button
+            <div className="absolute right-0 top-[52px] w-72 max-w-[85vw] rounded-lg border border-slate-200 bg-white p-1.5 shadow-lg">
+              <p className="px-3 py-2 text-[10px] font-bold uppercase tracking-wide text-slate-400">Switch company</p>
+              {shopsLoading ? <p className="px-3 py-2 text-xs text-slate-500">Loading companies…</p> : shops.map((shop) => (
+                <button
+                  key={shop.id}
+                  type="button"
+                  disabled={switchingShop || shop.id === session?.shop?.id || shop.archived || shop.accountStatus === 'Suspended'}
+                  onClick={() => void selectShop(shop)}
+                  className="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <span className="min-w-0"><span className="block truncate font-semibold">{shop.name}</span><span className="mt-0.5 block text-[10px] text-slate-500">{shop.role} · {shop.businessType}</span></span>
+                  {shop.id === session?.shop?.id && <span className="text-[10px] font-bold text-[#159A8A]">Current</span>}
+                </button>
+              ))}
+              {!shopsLoading && !shops.length && !shopError && <p className="px-3 py-2 text-xs text-slate-500">No companies are linked to this account.</p>}
+              {shopError && <p role="alert" className="px-3 py-2 text-xs text-red-600">{shopError}</p>}
+              <div className="my-1 border-t border-slate-100" />
+              {session?.shop?.role === 'Owner' && session?.shop?.permissions?.settings && <button
                 type="button"
-                onClick={() => navigate('/settings')}
-                className="block w-full rounded-md px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50"
-              >
-                Account profile
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('/settings')}
+                onClick={() => { setProfileOpen(false); navigate('/settings') }}
                 className="block w-full rounded-md px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50"
               >
                 Shop settings
-              </button>
+              </button>}
             </div>
           )}
         </div>

@@ -6,6 +6,7 @@ import PageHeader from '../Components/PageHeader'
 import MetricCard from '../Components/MetricCard'
 import Toast from '../Components/Toast'
 import { apiGet, apiPatch, apiPost } from '../api/client'
+import { useAuth } from '../contexts/auth-context.js'
 import BillingPanel from './Billing'
 import { isValidUnitQuantity } from '../utils/productUnits.js'
 
@@ -32,8 +33,13 @@ const toView = (row) => ({
 })
 
 export default function Transaction() {
+  const { session } = useAuth()
+  const permissions = session?.shop?.permissions || {}
+  const canUseBilling = permissions.transactions === true &&
+    permissions.customers === true &&
+    permissions.inventory === true
   const [searchParams, setSearchParams] = useSearchParams()
-  const [section, setSection] = useState(searchParams.get('view') === 'billing' ? 'billing' : 'ledger')
+  const [section, setSection] = useState(searchParams.get('view') === 'billing' && canUseBilling ? 'billing' : 'ledger')
   const [rows, setRows] = useState([])
   const [transactionCount, setTransactionCount] = useState(0)
   const [tab, setTab] = useState('All')
@@ -255,6 +261,7 @@ export default function Transaction() {
   }
 
   const changeSection = (nextSection) => {
+    if (nextSection === 'billing' && !canUseBilling) return
     setSection(nextSection)
     const nextParams = new URLSearchParams(searchParams)
     if (nextSection === 'billing') nextParams.set('view', 'billing')
@@ -268,7 +275,7 @@ export default function Transaction() {
       <div className="space-y-6">
         <div className="flex w-fit gap-1 rounded-xl border border-slate-200 bg-white p-1">
           <button type="button" onClick={() => changeSection('ledger')} aria-pressed={section === 'ledger'} className={`rounded-lg px-4 py-2 text-sm font-bold ${section === 'ledger' ? 'bg-[#172B4D] text-white' : 'text-slate-600 hover:bg-slate-50'}`}>Transactions</button>
-          <button type="button" onClick={() => changeSection('billing')} aria-pressed={section === 'billing'} className={`rounded-lg px-4 py-2 text-sm font-bold ${section === 'billing' ? 'bg-[#172B4D] text-white' : 'text-slate-600 hover:bg-slate-50'}`}>Billing</button>
+          {canUseBilling && <button type="button" onClick={() => changeSection('billing')} aria-pressed={section === 'billing'} className={`rounded-lg px-4 py-2 text-sm font-bold ${section === 'billing' ? 'bg-[#172B4D] text-white' : 'text-slate-600 hover:bg-slate-50'}`}>Billing</button>}
         </div>
         {section === 'billing' ? <BillingPanel onTransactionChanged={loadData} /> : <>
         <PageHeader

@@ -29,6 +29,11 @@ export const Dashboard = () => {
   const { session } = useAuth()
   const businessType = session?.shop?.businessType || session?.user?.role || 'retailer'
   const businessFeature = getBusinessFeatures(businessType)
+  const permissions = session?.shop?.permissions || {}
+  const canReports = permissions.reports === true
+  const canTransactions = permissions.transactions === true
+  const canCustomers = permissions.customers === true
+  const canInventory = permissions.inventory === true
   const [period, setPeriod] = useState('Today')
   const [summary, setSummary] = useState(null)
   const [activity, setActivity] = useState([])
@@ -50,25 +55,62 @@ export const Dashboard = () => {
         ? dateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6))
         : dateKey(now)
     const to = dateKey(now)
-    Promise.all([
-      apiGet(`/api/reports/summary?from=${from}&to=${to}`),
-      apiGet('/api/transactions?limit=5'),
-    ])
-      .then(([report, transactions]) => {
-        if (!active) return
-        setSummary(report.data)
-        setActivity(transactions.data)
+    Promise.resolve()
+      .then(() => {
+        if (!active) return null
+        setLoading(true)
+        setError('')
+        return Promise.all([
+          canReports ? apiGet(`/api/reports/summary?from=${from}&to=${to}`) : Promise.resolve(null),
+          canTransactions ? apiGet('/api/transactions?limit=5') : Promise.resolve(null),
+        ])
+      })
+      .then((results) => {
+        if (!active || !results) return
+        const [report, transactions] = results
+        setSummary(report?.data || null)
+        setActivity(transactions?.data || [])
       })
       .catch((requestError) => { if (active) setError(requestError.message) })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [period])
+  }, [canReports, canTransactions, period])
 
   const quickActions = [
     { label: 'Create bill', icon: ReceiptText, path: '/transactions?view=billing' },
     { label: 'Add customer', icon: Plus, path: '/parties?type=debtor' },
     { label: 'Receive payment', icon: ArrowDownLeft, path: '/cashbook?action=receive' },
     { label: 'Pay supplier', icon: ArrowUpRight, path: '/cashbook?action=supplier-payment' },
+  ].filter(({ label }) => (
+    label === 'Add customer' ? canCustomers && canInventory :
+      canTransactions && canCustomers && canInventory
+  ))
+  const overviewLinks = [
+    ...(businessFeature.showInventory && canInventory
+      ? [{
+          title: 'Low-stock products',
+          description: 'Review inventory levels',
+          icon: Package,
+          path: '/inventory',
+        }]
+      : []),
+    ...(businessFeature.operationType && canTransactions
+      ? [{
+          title: businessFeature.operationLabel,
+          description: businessFeature.mainFeature,
+          icon: Package,
+          path: '/business-operations',
+        }]
+      : []),
+    ...(canCustomers && canInventory
+      ? [{
+          title: 'Outstanding payments',
+          description: 'Review customer balances',
+          icon: CircleAlert,
+          path: '/customers',
+          alert: true,
+        }]
+      : []),
   ]
 
   return (
@@ -80,16 +122,16 @@ export const Dashboard = () => {
             <h1 className="mt-1 text-2xl font-bold tracking-tight text-[#172B4D]">Business overview</h1>
             <p className="mt-1 text-sm text-slate-500">Here is what needs your attention today.</p>
           </div>
-          <button
+          {canTransactions && <button
             type="button"
             onClick={() => navigate('/transactions?view=billing')}
             className="inline-flex w-fit items-center gap-2 rounded-lg bg-[#172B4D] px-4 py-2.5 text-sm font-bold text-white"
           >
             <Plus size={16} /> Create bill
-          </button>
+          </button>}
         </section>
 
-        <section aria-label="Financial overview">
+        {canReports && <section aria-label="Financial overview">
           <div className="mb-3 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
             <div>
               <h2 className="font-bold text-[#172B4D]">Financial summary</h2>
@@ -121,10 +163,10 @@ export const Dashboard = () => {
             <MetricCard label="Net profit" value={loading ? '…' : summary ? money(summary.netProfitPaise) : '—'} caption="After other income, expenses, and vouchers" icon={ArrowUpRight} />
           </div>
           {error && <p role="alert" className="mt-3 text-sm text-red-600">{error}</p>}
-        </section>
+        </section>}
 
-        <section className="grid gap-6 xl:grid-cols-[1fr_1.35fr]">
-          <article className="rounded-xl border border-slate-200 bg-white p-5">
+        {(quickActions.length > 0 || canTransactions) && <section className={`grid gap-6 ${canTransactions ? 'xl:grid-cols-[1fr_1.35fr]' : ''}`}>
+          {quickActions.length > 0 && <article className="rounded-xl border border-slate-200 bg-white p-5">
             <div className="flex items-start justify-between">
               <div>
                 <h2 className="font-bold text-[#172B4D]">Quick actions</h2>
@@ -146,9 +188,9 @@ export const Dashboard = () => {
                 </button>
               ))}
             </div>
-          </article>
+          </article>}
 
-          <article className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+          {canTransactions && <article className="overflow-hidden rounded-xl border border-slate-200 bg-white">
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
               <div>
                 <h2 className="font-bold text-[#172B4D]">Recent activity</h2>
@@ -188,27 +230,18 @@ export const Dashboard = () => {
               })}
               {!activity.length && !loading && <p className="px-5 py-10 text-center text-sm text-slate-500">No recent transactions.</p>}
             </div>
-          </article>
-        </section>
+          </article>}
+        </section>}
 
-        <section className="grid gap-4 sm:grid-cols-2">
-          <button
-            type="button"
-            onClick={() => navigate(businessFeature.showInventory ? '/inventory' : '/business-operations')}
-            className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-[#159A8A]"
-          >
-            <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 text-[#172B4D]"><Package size={18} /></span>
-            <span><span className="block text-sm font-bold text-[#172B4D]">{businessFeature.showInventory ? 'Low-stock products' : businessFeature.operationLabel}</span><span className="mt-1 block text-xs text-slate-500">{businessFeature.showInventory ? 'Review inventory levels' : businessFeature.mainFeature}</span></span>
-          </button>
-          <button
-            type="button"
-            onClick={() => navigate('/customers')}
-            className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 text-left hover:border-red-300"
-          >
-            <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-red-50 text-red-600"><CircleAlert size={18} /></span>
-            <span><span className="block text-sm font-bold text-[#172B4D]">Outstanding payments</span><span className="mt-1 block text-xs text-slate-500">Review customer balances</span></span>
-          </button>
-        </section>
+        {overviewLinks.length > 0 && <section className="grid gap-4 sm:grid-cols-2">
+          {overviewLinks.map(({ title, description, icon: Icon, path, alert }) => (
+            <button key={title} type="button" onClick={() => navigate(path)} className={`flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 text-left ${alert ? 'hover:border-red-300' : 'hover:border-[#159A8A]'}`}>
+              <span className={`flex h-10 w-10 items-center justify-center rounded-lg ${alert ? 'bg-red-50 text-red-600' : 'bg-slate-100 text-[#172B4D]'}`}><Icon size={18} /></span>
+              <span><span className="block text-sm font-bold text-[#172B4D]">{title}</span><span className="mt-1 block text-xs text-slate-500">{description}</span></span>
+            </button>
+          ))}
+        </section>}
+        {!canReports && !canTransactions && !canCustomers && !canInventory && <section role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900">No business modules are enabled for this membership. Ask the company Owner to grant access.</section>}
       </div>
     </AppLayout>
   )

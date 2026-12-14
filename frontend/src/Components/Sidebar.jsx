@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleDollarSign,
+  CreditCard,
   LayoutDashboard,
   LogOut,
   Package,
@@ -44,6 +45,11 @@ const navigation = [
     icon: BarChart3,
   },
   {
+    label: 'Plans & billing',
+    path: '/plans',
+    icon: CreditCard,
+  },
+  {
     label: 'Settings',
     path: '/settings',
     icon: Settings,
@@ -55,12 +61,29 @@ export const SidebarContent = ({ collapsed = false, onNavigate, onCollapse, onLo
   const { session } = useAuth()
   const businessType = session?.shop?.businessType || session?.user?.role || 'retailer'
   const businessFeature = getBusinessFeatures(businessType)
+  const permissions = session?.shop?.permissions || {}
+  const hasPermission = (permission) => permissions[permission] === true
   const businessLinks = [
-    ...(businessFeature.showInventory
+    ...(businessFeature.showInventory && hasPermission('inventory')
       ? [{ label: businessFeature.inventoryTitle || 'Inventory', path: '/inventory', icon: Package }]
       : []),
-    ...(businessFeature.operationType
+    ...(businessFeature.operationType && hasPermission('transactions') && hasPermission('inventory')
       ? [{ label: businessFeature.operationLabel, path: '/business-operations', icon: ShoppingBag }]
+      : []),
+  ]
+  const availableNavigation = {
+    '/dashboard': true,
+    '/transactions': hasPermission('transactions'),
+    '/parties': hasPermission('customers') && hasPermission('inventory'),
+    '/cashbook': hasPermission('customers') && hasPermission('inventory') && hasPermission('transactions'),
+    '/reports': hasPermission('reports'),
+    '/plans': session?.shop?.role === 'Owner' && hasPermission('settings'),
+    '/settings': session?.shop?.role === 'Owner' && hasPermission('settings'),
+  }
+  const visibleNavigation = [
+    ...navigation.filter((item) => availableNavigation[item.path]),
+    ...(businessFeature.showInventory && hasPermission('inventory') && !hasPermission('transactions')
+      ? [{ label: businessFeature.inventoryTitle || 'Inventory', path: '/inventory', icon: Package }]
       : []),
   ]
 
@@ -91,7 +114,7 @@ export const SidebarContent = ({ collapsed = false, onNavigate, onCollapse, onLo
       </div>
 
       <nav aria-label="Main navigation" className={`flex-1 space-y-1 overflow-y-auto py-5 ${collapsed ? 'px-2' : 'px-3'}`}>
-        {navigation.map((item) => {
+        {visibleNavigation.map((item) => {
           const Icon = item.icon
           const active = location.pathname === item.path ||
             (item.path === '/transactions' && businessLinks.some((link) => link.path === location.pathname))

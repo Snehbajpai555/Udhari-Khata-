@@ -13,10 +13,11 @@ export async function listShops(req, res, next) {
       shops: memberships
         .filter((membership) => membership.shop)
         .map((membership) => ({
-          id: membership.shop._id,
+          id: String(membership.shop._id),
           name: membership.shop.name,
           businessType: membership.shop.businessType,
           role: membership.role,
+          permissions: membership.permissions,
           accountStatus: membership.shop.accountStatus || "Active",
           archived: Boolean(membership.shop.archivedAt),
         })),
@@ -100,7 +101,13 @@ export async function switchShop(req, res, next) {
     return res.json({
       success: true,
       accessToken: signAccessToken(user, shopId),
-      shop: { id: shop._id, name: shop.name, businessType: shop.businessType, role: membership.role },
+      shop: {
+        id: String(shop._id),
+        name: shop.name,
+        businessType: shop.businessType,
+        role: membership.role,
+        permissions: membership.permissions,
+      },
     });
   } catch (error) {
     return next(error);

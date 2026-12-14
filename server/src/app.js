@@ -14,6 +14,7 @@ import reportRouter from "./routes/Report.routes.js";
 import voucherRouter from "./routes/Voucher.routes.js";
 import businessOperationRouter from "./routes/BusinessOperation.routes.js";
 import superAdminRouter from "./routes/SuperAdmin.routes.js";
+import plansRouter from "./routes/Plans.routes.js";
 
 dotenv.config();
 
@@ -43,7 +44,14 @@ app.use("/api/cashbook", cashbookRouter);
 app.use("/api/reports", reportRouter);
 app.use("/api/vouchers", voucherRouter);
 app.use("/api/business-operations", businessOperationRouter);
+app.use("/api/plans", plansRouter);
 app.use("/api/super-admin", superAdminRouter);
+
+app.use((req, res) => {
+  return res
+    .status(404)
+    .json({ success: false, message: "API endpoint not found." });
+});
 
 app.use((error, req, res, next) => {
   console.error(error);

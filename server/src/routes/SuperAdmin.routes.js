@@ -5,6 +5,7 @@ import { z } from "zod";
 import Invoice from "../models/Invoice.js";
 import Shop from "../models/Shop.js";
 import Staff from "../models/Staff.js";
+import SubscriptionPlan from "../models/SubscriptionPlan.js";
 import SuperAdminAuditLog from "../models/SuperAdminAuditLog.js";
 import User from "../models/User.js";
 import { BUSINESS_TYPES } from "../config/businessTypes.js";
@@ -51,6 +52,9 @@ function serializeCompany(shop, owner, staffCount, invoiceCount, now) {
     staffCount,
     invoiceCount,
     subscriptionPlan: shop.subscriptionPlan || "Free",
+    subscriptionPlanId: shop.subscriptionPlanId ? String(shop.subscriptionPlanId) : null,
+    subscriptionPricePaise: shop.subscriptionPricePaise || 0,
+    subscriptionDurationDays: shop.subscriptionDurationDays || null,
     paymentStatus: shop.paymentStatus || "Unpaid",
     subscriptionStartedAt: shop.subscriptionStartedAt,
     subscriptionExpiresAt: shop.subscriptionExpiresAt,
@@ -61,6 +65,9 @@ function auditCompanyState(shop) {
   return {
     accountStatus: shop.archivedAt ? "Archived" : shop.accountStatus || "Active",
     subscriptionPlan: shop.subscriptionPlan || "Free",
+    subscriptionPlanId: shop.subscriptionPlanId ? String(shop.subscriptionPlanId) : null,
+    subscriptionPricePaise: shop.subscriptionPricePaise || 0,
+    subscriptionDurationDays: shop.subscriptionDurationDays || null,
     paymentStatus: shop.paymentStatus || "Unpaid",
     subscriptionStartedAt: shop.subscriptionStartedAt || null,
     subscriptionExpiresAt: shop.subscriptionExpiresAt || null,
@@ -69,6 +76,50 @@ function auditCompanyState(shop) {
 
 function auditActor(req) {
   return req.superAdminEmail || process.env.SUPER_ADMIN_EMAIL || "super-admin";
+}
+
+function defaultMemberPermissions(role) {
+  return {
+    customers: true,
+    transactions: true,
+    inventory: true,
+    reports: role === "Manager",
+    settings: false,
+  };
+}
+
+function serializeMember(membership, user) {
+  return {
+    id: String(user._id),
+    membershipId: String(membership._id),
+    name: user.name,
+    email: user.email,
+    phone: user.phone,
+    role: membership.role,
+    department: membership.department || "General",
+    active: membership.active,
+    permissions: {
+      customers: membership.permissions?.customers === true,
+      transactions: membership.permissions?.transactions === true,
+      inventory: membership.permissions?.inventory === true,
+      reports: membership.permissions?.reports === true,
+      settings: membership.permissions?.settings === true,
+    },
+    joinedAt: membership.createdAt,
+    lastLoginAt: user.lastLoginAt,
+  };
+}
+
+function memberAuditState(membership, user) {
+  return {
+    userId: String(user._id),
+    name: user.name,
+    email: user.email,
+    role: membership.role,
+    department: membership.department || "General",
+    active: membership.active,
+    permissions: { ...membership.permissions },
+  };
 }
 
 async function getCompanyCounts(shopId) {
@@ -122,6 +173,58 @@ router.post("/login", async (req, res) => {
 
 router.use(requireSuperAdmin);
 
+const subscriptionPlanSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  description: z.string().trim().max(500).optional().default(""),
+  pricePaise: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  durationDays: z.number().int().min(1).max(3660),
+  features: z.array(z.string().trim().min(1).max(120)).max(12).optional().default([]),
+  active: z.boolean().optional().default(true),
+});
+
+router.get("/plans", async (_req, res, next) => {
+  try {
+    const data = await SubscriptionPlan.find().sort({ createdAt: -1 }).lean();
+    return res.json({ success: true, data });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/plans", async (req, res, next) => {
+  const parsed = subscriptionPlanSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: "Enter a plan name, valid price, duration, and features." });
+  }
+  try {
+    const plan = await SubscriptionPlan.create(parsed.data);
+    return res.status(201).json({ success: true, data: plan });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.patch("/plans/:id", async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid subscription plan." });
+  }
+  const parsed = subscriptionPlanSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: "Enter a plan name, valid price, duration, and features." });
+  }
+  try {
+    const plan = await SubscriptionPlan.findByIdAndUpdate(
+      req.params.id,
+      { $set: parsed.data },
+      { returnDocument: "after", runValidators: true },
+    ).lean();
+    if (!plan) return res.status(404).json({ success: false, message: "Subscription plan not found." });
+    return res.json({ success: true, data: plan });
+  } catch (error) {
+    return next(error);
+  }
+});
+
 router.get("/dashboard", async (_req, res, next) => {
   try {
     const now = new Date();
@@ -130,7 +233,7 @@ router.get("/dashboard", async (_req, res, next) => {
     today.setHours(0, 0, 0, 0);
     const activeAccount = { archivedAt: null, accountStatus: { $ne: "Suspended" } };
     const availableAccount = { archivedAt: null };
-    const [totalCompanies, activeCompanies, inactiveCompanies, suspendedCompanies, archivedCompanies, newCompaniesToday, premiumCompanies, paidCompanies] = await Promise.all([
+    const [totalCompanies, activeCompanies, inactiveCompanies, suspendedCompanies, archivedCompanies, newCompaniesToday, premiumCompanies, paidCompanies, unpaidCompanies, notRequiredCompanies] = await Promise.all([
       Shop.countDocuments(availableAccount),
       Shop.countDocuments({ ...activeAccount, lastLoginAt: { $gte: inactiveBefore } }),
       Shop.countDocuments({
@@ -142,6 +245,8 @@ router.get("/dashboard", async (_req, res, next) => {
       Shop.countDocuments({ createdAt: { $gte: today } }),
       Shop.countDocuments({ ...availableAccount, subscriptionPlan: "Premium" }),
       Shop.countDocuments({ ...availableAccount, paymentStatus: "Paid" }),
+      Shop.countDocuments({ ...availableAccount, paymentStatus: "Unpaid" }),
+      Shop.countDocuments({ ...availableAccount, paymentStatus: "Not required" }),
     ]);
     return res.json({
       success: true,
@@ -155,7 +260,8 @@ router.get("/dashboard", async (_req, res, next) => {
         premiumCompanies,
         freeCompanies: totalCompanies - premiumCompanies,
         paidCompanies,
-        unpaidCompanies: totalCompanies - paidCompanies,
+        unpaidCompanies,
+        notRequiredCompanies,
         inactiveAfterDays: INACTIVE_AFTER_DAYS,
       },
     });
@@ -265,8 +371,8 @@ router.get("/companies", async (req, res, next) => {
     limit: z.coerce.number().int().min(1).max(100).default(20),
     search: z.string().trim().max(120).optional().default(""),
     activity: z.enum(["Active", "Inactive"]).optional(),
-    plan: z.enum(["Free", "Premium"]).optional(),
-    payment: z.enum(["Paid", "Unpaid"]).optional(),
+    plan: z.string().trim().min(1).max(80).optional(),
+    payment: z.enum(["Paid", "Unpaid", "Not required"]).optional(),
     status: z.enum(["Active", "Suspended", "Archived"]).optional(),
   });
   const parsed = schema.safeParse(req.query);
@@ -549,27 +655,260 @@ router.get("/companies/:id", async (req, res, next) => {
   }
 });
 
+router.get("/companies/:id/users", async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid company ID." });
+  }
+  try {
+    const shop = await Shop.findById(req.params.id).select("_id").lean();
+    if (!shop) return res.status(404).json({ success: false, message: "Company not found." });
+    const memberships = await Staff.find({ shop: shop._id })
+      .populate("user", "name email phone createdAt lastLoginAt")
+      .sort({ createdAt: 1 })
+      .lean();
+    return res.json({
+      success: true,
+      data: memberships.filter((item) => item.user).map((item) => serializeMember(item, item.user)),
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/companies/:id/users/candidates", async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid company ID." });
+  }
+  const parsed = z.object({ search: z.string().trim().min(2).max(120) }).safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: "Enter at least two characters to search existing users." });
+  }
+  try {
+    const shop = await Shop.findById(req.params.id).select("_id").lean();
+    if (!shop) return res.status(404).json({ success: false, message: "Company not found." });
+    const existingUserIds = await Staff.distinct("user", { shop: shop._id });
+    const escaped = parsed.data.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(escaped, "i");
+    const candidates = await User.find({
+      _id: { $nin: existingUserIds },
+      $or: [{ name: pattern }, { email: pattern }, { phone: pattern }],
+    })
+      .select("name email phone")
+      .sort({ name: 1, _id: 1 })
+      .limit(20)
+      .lean();
+    return res.json({
+      success: true,
+      data: candidates.map((user) => ({
+        id: String(user._id),
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+      })),
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/companies/:id/users", async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid company ID." });
+  }
+  const permissionSchema = z.object({
+    customers: z.boolean(),
+    transactions: z.boolean(),
+    inventory: z.boolean(),
+    reports: z.boolean(),
+    settings: z.boolean(),
+  }).strict();
+  const parsed = z.object({
+    userId: z.string().refine(mongoose.isValidObjectId, "Invalid user ID."),
+    role: z.enum(["Manager", "Staff"]),
+    department: z.string().trim().min(1).max(80).default("General"),
+    permissions: permissionSchema.optional(),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: "Choose an existing user, valid membership role, and department." });
+  }
+
+  let session;
+  try {
+    session = await mongoose.startSession();
+    let response;
+    let companyNotFound = false;
+    let userNotFound = false;
+    let alreadyMember = false;
+    await session.withTransaction(async () => {
+      const shop = await Shop.findById(req.params.id).session(session);
+      if (!shop) {
+        companyNotFound = true;
+        return;
+      }
+      const user = await User.findById(parsed.data.userId)
+        .select("name email phone lastLoginAt")
+        .session(session)
+        .lean();
+      if (!user) {
+        userNotFound = true;
+        return;
+      }
+      const existing = await Staff.findOne({ shop: shop._id, user: user._id }).session(session);
+      if (existing) {
+        alreadyMember = true;
+        return;
+      }
+      const membership = await Staff.create([{
+        shop: shop._id,
+        user: user._id,
+        role: parsed.data.role,
+        department: parsed.data.department,
+        active: true,
+        permissions: parsed.data.permissions || defaultMemberPermissions(parsed.data.role),
+      }], { session });
+      shop.updatedAt = new Date();
+      await shop.save({ session });
+      const member = serializeMember(membership[0], user);
+      await appendAudit(req, session, "member.added", null, memberAuditState(membership[0], user), shop);
+      response = member;
+    });
+    if (companyNotFound) return res.status(404).json({ success: false, message: "Company not found." });
+    if (userNotFound) return res.status(404).json({ success: false, message: "User account not found." });
+    if (alreadyMember) return res.status(409).json({ success: false, message: "This user already has a membership in the selected company. Reactivate it from the directory if needed." });
+    return res.status(201).json({ success: true, data: response });
+  } catch (error) {
+    return next(error);
+  } finally {
+    if (session) await session.endSession();
+  }
+});
+
+router.patch("/companies/:id/users/:userId", async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id) || !mongoose.isValidObjectId(req.params.userId)) {
+    return res.status(400).json({ success: false, message: "Invalid company or user ID." });
+  }
+  const parsed = z.object({
+    role: z.enum(["Owner", "Manager", "Staff"]).optional(),
+    department: z.string().trim().min(1).max(80).optional(),
+    active: z.boolean().optional(),
+    permissions: z.object({
+      customers: z.boolean(),
+      transactions: z.boolean(),
+      inventory: z.boolean(),
+      reports: z.boolean(),
+      settings: z.boolean(),
+    }).strict().optional(),
+  }).strict().refine((value) => Object.keys(value).length > 0).safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: "Submit at least one valid membership change." });
+  }
+
+  let session;
+  try {
+    session = await mongoose.startSession();
+    let response;
+    let companyNotFound = false;
+    let memberNotFound = false;
+    let lastActiveOwner = false;
+    await session.withTransaction(async () => {
+      const shop = await Shop.findById(req.params.id).session(session);
+      if (!shop) {
+        companyNotFound = true;
+        return;
+      }
+      const membership = await Staff.findOne({
+        shop: shop._id,
+        user: req.params.userId,
+      }).session(session);
+      if (!membership) {
+        memberNotFound = true;
+        return;
+      }
+      const user = await User.findById(membership.user)
+        .select("name email phone lastLoginAt")
+        .session(session)
+        .lean();
+      if (!user) {
+        memberNotFound = true;
+        return;
+      }
+
+      const updates = parsed.data;
+      const nextRole = updates.role || membership.role;
+      const nextActive = updates.active ?? membership.active;
+      if (membership.role === "Owner" && membership.active &&
+        (nextRole !== "Owner" || !nextActive)) {
+        const remainingOwners = await Staff.countDocuments({
+          shop: shop._id,
+          role: "Owner",
+          active: true,
+          _id: { $ne: membership._id },
+        }).session(session);
+        if (remainingOwners === 0) {
+          lastActiveOwner = true;
+          return;
+        }
+      }
+
+      const before = memberAuditState(membership, user);
+      if (updates.role) membership.role = updates.role;
+      if (updates.department !== undefined) membership.department = updates.department;
+      if (updates.active !== undefined) membership.active = updates.active;
+      if (updates.permissions) membership.permissions = updates.permissions;
+      await membership.save({ session });
+      shop.updatedAt = new Date();
+      await shop.save({ session });
+      const member = serializeMember(membership, user);
+      await appendAudit(req, session, "member.updated", before, memberAuditState(membership, user), shop);
+      response = member;
+    });
+    if (companyNotFound) return res.status(404).json({ success: false, message: "Company not found." });
+    if (memberNotFound) return res.status(404).json({ success: false, message: "Company membership not found." });
+    if (lastActiveOwner) return res.status(409).json({ success: false, message: "The company must retain at least one active Owner." });
+    return res.json({ success: true, data: response });
+  } catch (error) {
+    return next(error);
+  } finally {
+    if (session) await session.endSession();
+  }
+});
+
 router.patch("/companies/:id/subscription", async (req, res, next) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     return res.status(400).json({ success: false, message: "Invalid company ID." });
   }
   const schema = z.object({
-    subscriptionPlan: z.enum(["Free", "Premium"]),
-    paymentStatus: z.enum(["Paid", "Unpaid"]),
+    subscriptionPlan: z.string().trim().min(1).max(80),
+    subscriptionPlanId: z.string().refine(mongoose.isValidObjectId).or(z.literal("")).optional().default(""),
+    paymentStatus: z.enum(["Paid", "Unpaid", "Not required"]),
     subscriptionStartedAt: z.string().date().or(z.literal("")).nullable(),
     subscriptionExpiresAt: z.string().date().or(z.literal("")).nullable(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ success: false, message: "Enter a valid plan, payment status, and subscription dates." });
 
-  const { subscriptionPlan, paymentStatus, subscriptionStartedAt, subscriptionExpiresAt } = parsed.data;
+  const { subscriptionPlanId, paymentStatus, subscriptionStartedAt, subscriptionExpiresAt } = parsed.data;
   const startedAt = subscriptionStartedAt ? new Date(`${subscriptionStartedAt}T00:00:00.000Z`) : null;
   const expiresAt = subscriptionExpiresAt ? new Date(`${subscriptionExpiresAt}T23:59:59.999Z`) : null;
   if (startedAt && expiresAt && expiresAt < startedAt) {
     return res.status(400).json({ success: false, message: "Subscription expiry must be on or after the start date." });
   }
+  let selectedPlan = null;
+  if (subscriptionPlanId) {
+    selectedPlan = await SubscriptionPlan.findById(subscriptionPlanId).lean();
+    if (!selectedPlan) return res.status(404).json({ success: false, message: "Subscription plan not found." });
+  } else if (!["Free", "Premium"].includes(parsed.data.subscriptionPlan)) {
+    return res.status(400).json({ success: false, message: "Choose a configured subscription plan." });
+  }
+  const subscriptionPlan = selectedPlan?.name || parsed.data.subscriptionPlan;
+  if (selectedPlan && selectedPlan.pricePaise === 0 && paymentStatus !== "Not required") {
+    return res.status(400).json({ success: false, message: "A free plan must be marked as not requiring payment." });
+  }
+  if (selectedPlan && selectedPlan.pricePaise > 0 && paymentStatus === "Not required") {
+    return res.status(400).json({ success: false, message: "A paid plan cannot be marked as not requiring payment." });
+  }
   if (subscriptionPlan === "Free" && paymentStatus === "Paid") {
-    return res.status(400).json({ success: false, message: "A Free plan cannot be marked as paid." });
+    return res.status(400).json({ success: false, message: "A free plan cannot be marked as paid." });
   }
 
   let session;
@@ -584,6 +923,9 @@ router.patch("/companies/:id/subscription", async (req, res, next) => {
       }
       const before = auditCompanyState(company);
       company.subscriptionPlan = subscriptionPlan;
+      company.subscriptionPlanId = selectedPlan?._id || null;
+      company.subscriptionPricePaise = selectedPlan?.pricePaise || 0;
+      company.subscriptionDurationDays = selectedPlan?.durationDays || null;
       company.paymentStatus = paymentStatus;
       company.subscriptionStartedAt = startedAt;
       company.subscriptionExpiresAt = expiresAt;

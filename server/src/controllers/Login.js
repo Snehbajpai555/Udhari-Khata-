@@ -61,7 +61,13 @@ export async function login(req, res, next) {
       success: true,
       message: "Login successful.",
       accessToken,
-      shop: shop ? { id: shop._id.toString(), name: shop.name, businessType: shop.businessType } : null,
+      shop: shop ? {
+        id: shop._id.toString(),
+        name: shop.name,
+        businessType: shop.businessType,
+        role: membership.role,
+        permissions: membership.permissions,
+      } : null,
       user: {
         id: user.id,
         name: user.name,

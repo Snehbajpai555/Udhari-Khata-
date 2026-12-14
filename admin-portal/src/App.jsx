@@ -29,6 +29,7 @@ import {
   X,
 } from "lucide-react";
 import { apiRequest, formatDate } from "./api.js";
+import UsersDirectory from "./Users.jsx";
 
 const TOKEN_KEY = "udhari-super-admin-token";
 const BUSINESS_LABELS = {
@@ -348,7 +349,7 @@ function CompanyDialog({ company, onClose, onEditPlan, onAccountAction }) {
                 {details.subscriptionPlan}
               </span>
               <span
-                className={`payment-tag ${details.paymentStatus === "Paid" ? "paid" : "unpaid"}`}
+                className={`payment-tag ${details.paymentStatus === "Paid" ? "paid" : details.paymentStatus === "Not required" ? "not-required" : "unpaid"}`}
               >
                 {details.paymentStatus}
               </span>
@@ -428,6 +429,13 @@ function CompanyDialog({ company, onClose, onEditPlan, onAccountAction }) {
                 <CreditCard size={16} /> Subscription
               </h3>
               <Detail label="Current plan" value={details.subscriptionPlan} />
+              <Detail
+                label="Plan price"
+                value={`₹${((details.subscriptionPricePaise || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`}
+              />
+              {details.subscriptionDurationDays && (
+                <Detail label="Plan duration" value={`${details.subscriptionDurationDays} days`} />
+              )}
               <Detail label="Payment status" value={details.paymentStatus} />
               <Detail
                 label="Started"
@@ -513,7 +521,10 @@ function Detail({ label, value }) {
 function SubscriptionDialog({ company, token, onClose, onSaved }) {
   const dateInput = (date) =>
     date ? new Date(date).toISOString().slice(0, 10) : "";
-  const [plan, setPlan] = useState(company.subscriptionPlan || "Free");
+  const [plans, setPlans] = useState([]);
+  const [plan, setPlan] = useState(
+    company.subscriptionPlanId || `legacy:${company.subscriptionPlan || "Free"}`,
+  );
   const [payment, setPayment] = useState(company.paymentStatus || "Unpaid");
   const [startedAt, setStartedAt] = useState(
     dateInput(company.subscriptionStartedAt),
@@ -524,19 +535,38 @@ function SubscriptionDialog({ company, token, onClose, onSaved }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  useEffect(() => {
+    let active = true;
+    apiRequest("/api/super-admin/plans", { token })
+      .then((result) => {
+        if (active) setPlans(result.data);
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
   const submit = async (event) => {
     event.preventDefault();
     setBusy(true);
     setError("");
     try {
+      const selectedPlan = plans.find((item) => item._id === plan);
       const result = await apiRequest(
         `/api/super-admin/companies/${company.id}/subscription`,
         {
           token,
           method: "PATCH",
           body: JSON.stringify({
-            subscriptionPlan: plan,
-            paymentStatus: plan === "Free" ? "Unpaid" : payment,
+            subscriptionPlan: selectedPlan?.name || plan.replace(/^legacy:/, ""),
+            subscriptionPlanId: selectedPlan?._id || "",
+            paymentStatus:
+              selectedPlan?.pricePaise === 0 || plan === "legacy:Free"
+              ? "Not required"
+                : payment,
             subscriptionStartedAt: startedAt,
             subscriptionExpiresAt: expiresAt,
           }),
@@ -588,22 +618,37 @@ function SubscriptionDialog({ company, token, onClose, onSaved }) {
             value={plan}
             onChange={(event) => {
               setPlan(event.target.value);
-              if (event.target.value === "Free") setPayment("Unpaid");
+              const nextPlan = plans.find((item) => item._id === event.target.value);
+              if (nextPlan?.pricePaise === 0 || event.target.value === "legacy:Free") {
+                setPayment("Not required");
+              } else if (payment === "Not required") {
+                setPayment("Unpaid");
+              }
             }}
           >
-            <option>Free</option>
-            <option>Premium</option>
+            <option value="legacy:Free">Free (legacy)</option>
+            <option value="legacy:Premium">Premium (legacy)</option>
+            {plans.map((item) => (
+              <option key={item._id} value={item._id}>
+                {item.name} · ₹{(item.pricePaise / 100).toLocaleString("en-IN")}
+                {item.active ? "" : " (inactive)"}
+              </option>
+            ))}
           </select>
         </label>
         <label>
           Payment status
           <select
             value={payment}
-            disabled={plan === "Free"}
+            disabled={
+              plan === "legacy:Free" ||
+              plans.find((item) => item._id === plan)?.pricePaise === 0
+            }
             onChange={(event) => setPayment(event.target.value)}
           >
             <option>Unpaid</option>
             <option>Paid</option>
+            <option>Not required</option>
           </select>
         </label>
         <label>
@@ -1000,6 +1045,8 @@ function auditActionLabel(action) {
       "company.archived": "Company archived",
       "company.restored": "Company restored",
       "subscription.updated": "Subscription updated",
+      "member.added": "Company member added",
+      "member.updated": "Company member updated",
     }[action] || action
   );
 }
@@ -1010,6 +1057,17 @@ function auditSummary(entry) {
   }
   if (entry.action === "company.created") {
     return `Added ${BUSINESS_LABELS[entry.after?.businessType] || entry.after?.businessType || "company"} for an existing owner`;
+  }
+  if (entry.action === "member.added") {
+    return `Added ${entry.after?.name || "user"} (${entry.after?.role || "member"}) to ${entry.after?.department || "General"}`;
+  }
+  if (entry.action === "member.updated") {
+    const changes = [];
+    if (entry.before?.role !== entry.after?.role) changes.push(`role ${entry.before?.role} → ${entry.after?.role}`);
+    if (entry.before?.department !== entry.after?.department) changes.push(`department ${entry.before?.department} → ${entry.after?.department}`);
+    if (entry.before?.active !== entry.after?.active) changes.push(entry.after?.active ? "membership reactivated" : "membership deactivated");
+    if (JSON.stringify(entry.before?.permissions) !== JSON.stringify(entry.after?.permissions)) changes.push("permissions updated");
+    return `${entry.after?.name || "Member"} · ${changes.join(" · ") || "membership updated"}`;
   }
   return entry.after?.reason || "Company record updated";
 }
@@ -1164,9 +1222,9 @@ function Dashboard({
           tone="red"
         />
         <Metric
-          label="Premium plans"
-          value={summary?.premiumCompanies}
-          note={`${summary?.paidCompanies ?? 0} paid accounts`}
+          label="Paid subscriptions"
+          value={summary?.paidCompanies}
+          note={`${summary?.unpaidCompanies ?? 0} pending payments`}
           icon={Crown}
           tone="purple"
         />
@@ -1235,6 +1293,168 @@ function CompanyDirectory({
   );
 }
 
+function SubscriptionPlans({ token, onPlansChanged }) {
+  const [plans, setPlans] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingId, setEditingId] = useState("");
+  const [form, setForm] = useState({
+    name: "",
+    description: "",
+    price: "",
+    durationDays: "30",
+    features: "",
+    active: true,
+  });
+
+  const loadPlans = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const result = await apiRequest("/api/super-admin/plans", { token });
+      setPlans(result.data);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    void loadPlans();
+  }, [loadPlans]);
+
+  const startNewPlan = () => {
+    setEditingId("");
+    setForm({ name: "", description: "", price: "", durationDays: "30", features: "", active: true });
+    setError("");
+    setFormOpen(true);
+  };
+
+  const editPlan = (item) => {
+    setEditingId(item._id);
+    setForm({
+      name: item.name,
+      description: item.description || "",
+      price: (item.pricePaise / 100).toFixed(2),
+      durationDays: String(item.durationDays),
+      features: item.features.join("\n"),
+      active: item.active,
+    });
+    setError("");
+    setFormOpen(true);
+  };
+
+  const submit = async (event) => {
+    event.preventDefault();
+    const pricePaise = Math.round(Number(form.price) * 100);
+    const durationDays = Number(form.durationDays);
+    if (!Number.isSafeInteger(pricePaise) || pricePaise < 0 ||
+      !Number.isInteger(durationDays) || durationDays < 1 || durationDays > 3660) {
+      setError("Enter a valid non-negative price and duration between 1 and 3660 days.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await apiRequest(
+        editingId ? `/api/super-admin/plans/${editingId}` : "/api/super-admin/plans",
+        {
+          token,
+          method: editingId ? "PATCH" : "POST",
+          body: JSON.stringify({
+            name: form.name,
+            description: form.description,
+            pricePaise,
+            durationDays,
+            features: form.features.split(/\r?\n/).map((feature) => feature.trim()).filter(Boolean),
+            active: form.active,
+          }),
+        },
+      );
+      setFormOpen(false);
+      setNotice(editingId ? "Plan updated." : "Plan created.");
+      await loadPlans();
+      await onPlansChanged();
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="page-title-row">
+        <div>
+          <h1>Subscription plans</h1>
+          <p>Configure the plans customers can view and activate in the business app.</p>
+        </div>
+        <span className="range-pill"><CreditCard size={15} /> {plans.length} plans</span>
+      </div>
+      <section className="directory-card">
+        <div className="directory-heading">
+          <div>
+            <h2>Plan catalog</h2>
+            <p>Activating a plan is immediate; payment stays unpaid until checkout is connected.</p>
+          </div>
+          <button className="button primary small" onClick={startNewPlan}>
+            <Plus size={15} /> Add plan
+          </button>
+        </div>
+        {error && <div className="alert error demo-alert"><AlertCircle size={17} />{error}</div>}
+        {notice && <p className="demo-notice"><CheckCircle2 size={15} />{notice}</p>}
+        {formOpen && (
+          <form className="plan-editor" onSubmit={submit}>
+            <div className="panel-header">
+              <div>
+                <p className="eyebrow">{editingId ? "Edit plan" : "New plan"}</p>
+                <h2>{editingId ? form.name : "Plan details"}</h2>
+              </div>
+              <button type="button" className="icon-button" onClick={() => setFormOpen(false)} aria-label="Close plan form"><X size={18} /></button>
+            </div>
+            <div className="plan-form-grid">
+              <label>Plan name<input required maxLength={80} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
+              <label>Price (₹)<input required type="number" min="0" step="0.01" value={form.price} onChange={(event) => setForm({ ...form, price: event.target.value })} /></label>
+              <label>Duration (days)<input required type="number" min="1" max="3660" step="1" value={form.durationDays} onChange={(event) => setForm({ ...form, durationDays: event.target.value })} /></label>
+              <label className="plan-wide">Description<input maxLength={500} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
+              <label className="plan-wide">Features (one per line)<textarea rows={4} value={form.features} onChange={(event) => setForm({ ...form, features: event.target.value })} /></label>
+              <label className="plan-active"><input type="checkbox" checked={form.active} onChange={(event) => setForm({ ...form, active: event.target.checked })} /> Available to customers</label>
+            </div>
+            <div className="dialog-actions">
+              <button type="button" className="button secondary" onClick={() => setFormOpen(false)}>Cancel</button>
+              <button className="button primary" disabled={busy}>{busy ? "Saving…" : editingId ? "Save changes" : "Create plan"}</button>
+            </div>
+          </form>
+        )}
+        {loading ? <div className="empty-state">Loading plan catalog…</div> : !plans.length ? (
+          <div className="empty-state">No plans configured yet. Add a plan to make it available in the business app.</div>
+        ) : (
+          <div className="table-scroll">
+            <table className="plan-table">
+              <thead><tr><th>Plan</th><th>Price</th><th>Duration</th><th>Features</th><th>Status</th><th /></tr></thead>
+              <tbody>{plans.map((item) => (
+                <tr key={item._id}>
+                  <td><strong>{item.name}</strong><small>{item.description || "No description"}</small></td>
+                  <td>₹{(item.pricePaise / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
+                  <td>{item.durationDays} days</td>
+                  <td>{item.features.join(" · ") || "—"}</td>
+                  <td>{item.active ? "Available" : "Hidden"}</td>
+                  <td><button className="button secondary small" onClick={() => editPlan(item)}>Edit</button></td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </>
+  );
+}
+
 function App() {
   const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY));
   const [adminEmail, setAdminEmail] = useState(
@@ -1243,6 +1463,8 @@ function App() {
   const [view, setView] = useState("dashboard");
   const [summary, setSummary] = useState(null);
   const [companies, setCompanies] = useState([]);
+  const [planOptions, setPlanOptions] = useState([]);
+  const [planOptionsError, setPlanOptionsError] = useState("");
   const [pagination, setPagination] = useState(null);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
@@ -1305,6 +1527,21 @@ function App() {
     void loadData();
   }, [loadData]);
 
+  const loadPlanOptions = useCallback(async () => {
+    if (!token) return;
+    setPlanOptionsError("");
+    try {
+      const result = await apiRequest("/api/super-admin/plans", { token });
+      setPlanOptions(result.data);
+    } catch (requestError) {
+      setPlanOptionsError(requestError.message);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    void loadPlanOptions();
+  }, [loadPlanOptions]);
+
   const loadAudit = useCallback(async () => {
     if (!token) return;
     setAuditLoading(true);
@@ -1355,12 +1592,8 @@ function App() {
     setSearch("");
     setActivity("");
     setAccountStatus("");
-    if (nextView !== "subscriptions") {
-      setPlan("");
-      setPayment("");
-    } else {
-      setPlan("Premium");
-    }
+    setPlan("");
+    setPayment("");
   };
 
   const handleCompanySaved = (updatedCompany) => {
@@ -1430,8 +1663,10 @@ function App() {
 
   const menu = [
     { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+    { id: "users", label: "Users", icon: Users },
     { id: "companies", label: "Companies", icon: Building2 },
     { id: "subscriptions", label: "Subscriptions", icon: CreditCard },
+    { id: "plans", label: "Plan catalog", icon: CreditCard },
     { id: "audit", label: "Activity history", icon: ClipboardList },
   ];
 
@@ -1473,19 +1708,19 @@ function App() {
             <button
               onClick={() => {
                 setView("subscriptions");
-                setPlan("Premium");
+                setPlan("");
                 setPayment("Paid");
                 setAccountStatus("");
                 setPage(1);
                 setMobileNavOpen(false);
               }}
             >
-              <BadgeCheck size={15} /> Paid premium
+              <BadgeCheck size={15} /> Paid plans
             </button>
             <button
               onClick={() => {
                 setView("subscriptions");
-                setPlan("Premium");
+                setPlan("");
                 setPayment("Unpaid");
                 setAccountStatus("");
                 setPage(1);
@@ -1553,6 +1788,15 @@ function App() {
           </div>
         </header>
         <div className="content">
+          {planOptionsError && (
+            <div className="alert error page-alert">
+              <AlertCircle size={17} />
+              <span>{planOptionsError}</span>
+              <button className="button secondary small" onClick={() => void loadPlanOptions()}>
+                Retry plans
+              </button>
+            </div>
+          )}
           {error && (
             <div className="alert error page-alert">
               <AlertCircle size={17} />
@@ -1565,7 +1809,11 @@ function App() {
               </button>
             </div>
           )}
-          {view === "dashboard" ? (
+          {view === "users" ? (
+            <UsersDirectory token={token} onDashboard={() => navTo("dashboard")} />
+          ) : view === "plans" ? (
+            <SubscriptionPlans token={token} onPlansChanged={loadPlanOptions} />
+          ) : view === "dashboard" ? (
             <Dashboard
               summary={summary}
               companies={companies}
@@ -1622,7 +1870,7 @@ function App() {
                   </h1>
                   <p>
                     {view === "subscriptions"
-                      ? "Review premium accounts, payment status, and renewal dates"
+                      ? "Review company plans, payment status, and renewal dates"
                       : "Manage company records, access, and owner details"}
                   </p>
                 </div>
@@ -1679,6 +1927,9 @@ function App() {
                   <option value="">All plans</option>
                   <option>Free</option>
                   <option>Premium</option>
+                  {planOptions
+                    .filter((item) => !["Free", "Premium"].includes(item.name))
+                    .map((item) => <option key={item._id}>{item.name}</option>)}
                 </select>
                 <select
                   aria-label="Filter by payment"
@@ -1691,6 +1942,7 @@ function App() {
                   <option value="">All payment statuses</option>
                   <option>Paid</option>
                   <option>Unpaid</option>
+                  <option>Not required</option>
                 </select>
                 {(search || activity || plan || payment || accountStatus) && (
                   <button
