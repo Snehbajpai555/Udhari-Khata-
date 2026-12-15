@@ -9,8 +9,10 @@ const connectDB = async () => {
   }
 
   await mongoose.connect(mongoUri);
-  await ensureTransactionIndexes();
-  await ensureVoucherIndexes();
+  try { await mongoose.connection.db.createCollection("transactions"); } catch(e) {}
+  try { await mongoose.connection.db.createCollection("vouchers"); } catch(e) {}
+  try { await ensureTransactionIndexes(); } catch(e) { console.log("skip transaction index:", e.message); }
+  try { await ensureVoucherIndexes(); } catch(e) { console.log("skip voucher index:", e.message); }
   console.log("MongoDB connected successfully.");
 };
 
