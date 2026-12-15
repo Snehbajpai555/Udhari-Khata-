@@ -41,7 +41,45 @@ const compactMoney = (paise) => {
   return `${prefix}${Math.round(absolute)}`
 }
 
-const DashboardMetric = ({ label, value, icon: Icon, tone }) => {
+const ActivitySparkline = ({ data, color, label }) => {
+  if (!data.length) return <p className="text-[10px] text-slate-400">Trend unavailable</p>
+
+  const width = 120
+  const height = 34
+  const inset = 3
+  const values = data.map((point) => point.value)
+  const minValue = Math.min(...values)
+  const maxValue = Math.max(...values)
+  const valueSpan = maxValue - minValue || 1
+  const points = data.map((point, index) => {
+    const x = inset + ((width - inset * 2) * index) / Math.max(data.length - 1, 1)
+    const y = height - inset - ((point.value - minValue) / valueSpan) * (height - inset * 2)
+    return { ...point, x, y }
+  })
+  const line = points.map(({ x, y }) => `${x},${y}`).join(' ')
+  const area = `${inset},${height - inset} ${line} ${width - inset},${height - inset}`
+
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      className="h-8 w-full overflow-visible"
+      role="img"
+      aria-label={`${label} over the last seven days`}
+      preserveAspectRatio="none"
+    >
+      <title>{`${label} over the last seven days`}</title>
+      <polygon points={area} fill={color} fillOpacity="0.1" />
+      <polyline points={line} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      {points.map((point) => (
+        <circle key={point.date} cx={point.x} cy={point.y} r="2" fill={color}>
+          <title>{`${point.date}: ${money(point.value)}`}</title>
+        </circle>
+      ))}
+    </svg>
+  )
+}
+
+const DashboardMetric = ({ label, value, icon: Icon, tone, chartData, chartLabel, loading, chartError }) => {
   const tones = {
     teal: 'bg-[#E8F7F4] text-[#118878]',
     navy: 'bg-[#EDF2F8] text-[#203A5F]',
@@ -51,15 +89,36 @@ const DashboardMetric = ({ label, value, icon: Icon, tone }) => {
     violet: 'bg-[#F2EDFF] text-[#7356C9]',
     cyan: 'bg-[#E9F8FB] text-[#278A9C]',
   }
+  const chartColors = {
+    teal: '#118878',
+    navy: '#203A5F',
+    amber: '#C77716',
+    blue: '#536FC2',
+    rose: '#D15D50',
+    violet: '#7356C9',
+    cyan: '#278A9C',
+  }
 
   return (
-    <article className="group flex min-w-0 items-center gap-3 rounded-xl border border-slate-200/80 bg-white p-4 shadow-[0_5px_18px_rgba(27,45,73,0.04)] transition duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_26px_rgba(27,45,73,0.08)] sm:gap-4 sm:p-5">
-      <span className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl sm:h-12 sm:w-12 ${tones[tone]}`}>
-        <Icon size={20} strokeWidth={2} />
-      </span>
-      <div className="min-w-0">
-        <p className="truncate text-xs font-semibold text-slate-500 sm:text-sm">{label}</p>
-        <p className="mt-1 truncate text-xl font-extrabold tracking-tight text-[#172B4D] sm:text-2xl">{value}</p>
+    <article className="group min-w-0 rounded-xl border border-slate-200/80 bg-white p-4 shadow-[0_5px_18px_rgba(27,45,73,0.04)] transition duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_26px_rgba(27,45,73,0.08)] sm:p-5">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="truncate text-xs font-semibold text-slate-500 sm:text-sm">{label}</p>
+          <p className="mt-1 truncate text-xl font-extrabold tracking-tight text-[#172B4D] sm:text-2xl">{value}</p>
+        </div>
+        <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${tones[tone]}`}>
+          <Icon size={19} strokeWidth={2} />
+        </span>
+      </div>
+      <div className="mt-3 flex items-end justify-between gap-3 border-t border-slate-100 pt-2.5">
+        <span className="min-w-0 truncate text-[10px] font-medium text-slate-400">{chartLabel}</span>
+        <div className="w-[46%] min-w-[72px]">
+          {loading
+            ? <div className="h-8 animate-pulse rounded bg-slate-50" aria-label="Loading chart" />
+            : chartError
+              ? <span className="block text-right text-[10px] text-red-500">Unavailable</span>
+              : <ActivitySparkline data={chartData} color={chartColors[tone]} label={chartLabel} />}
+        </div>
       </div>
     </article>
   )
@@ -220,11 +279,14 @@ export const Dashboard = () => {
   const [summary, setSummary] = useState(null)
   const [activity, setActivity] = useState([])
   const [dailySales, setDailySales] = useState([])
+  const [dailySummaries, setDailySummaries] = useState([])
   const [financialPosition, setFinancialPosition] = useState(null)
   const [topProducts, setTopProducts] = useState([])
   const [loading, setLoading] = useState(true)
+  const [sparklineLoading, setSparklineLoading] = useState(true)
   const [error, setError] = useState('')
   const [trendError, setTrendError] = useState('')
+  const [sparklineError, setSparklineError] = useState('')
   const [refreshKey, setRefreshKey] = useState(0)
   const today = new Date().toLocaleDateString('en-IN', {
     weekday: 'long',
@@ -282,6 +344,36 @@ export const Dashboard = () => {
     return () => { active = false }
   }, [canReports, canTransactions, period, refreshKey])
 
+  useEffect(() => {
+    if (!canReports) return undefined
+
+    let active = true
+    const todayDate = new Date()
+    const days = Array.from({ length: 7 }, (_, index) => {
+      const date = new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate() - 6 + index)
+      return dateKey(date)
+    })
+
+    Promise.resolve()
+      .then(() => {
+        if (!active) return null
+        setSparklineLoading(true)
+        setSparklineError('')
+        return Promise.all(days.map((day) => apiGet(`/api/reports/summary?from=${day}&to=${day}`)))
+      })
+      .then((results) => {
+        if (active && results) setDailySummaries(results.map((result, index) => ({ date: days[index], ...result.data })))
+      })
+      .catch((requestError) => {
+        if (active) setSparklineError(requestError.message)
+      })
+      .finally(() => {
+        if (active) setSparklineLoading(false)
+      })
+
+    return () => { active = false }
+  }, [canReports, refreshKey])
+
   const quickActions = [
     { label: 'Create bill', icon: ReceiptText, path: '/transactions?view=billing' },
     { label: 'Add customer', icon: Plus, path: '/parties?type=debtor' },
@@ -318,6 +410,16 @@ export const Dashboard = () => {
         }]
       : []),
   ]
+  const sparklineFor = (key) => dailySummaries.map((day) => ({ date: day.date, value: day[key] || 0 }))
+  const cashMovementFor = (day) => (day.receivedPaise || 0) - (day.paidToSuppliersPaise || 0) - (day.expensesPaise || 0)
+  const cashMovementTotal = dailySummaries.reduce((total, day) => total + cashMovementFor(day), 0)
+  const cashBalanceTrend = dailySummaries.reduce((trend, day) => {
+    const previousBalance = trend.length
+      ? trend[trend.length - 1].value
+      : (financialPosition?.cashbookBalancePaise || 0) - cashMovementTotal
+    return [...trend, { date: day.date, value: previousBalance + cashMovementFor(day) }]
+  }, [])
+  const metricLoading = loading || sparklineLoading
 
   return (
     <AppLayout title="Business Overview" subtitle="Your business performance at a glance">
@@ -376,14 +478,14 @@ export const Dashboard = () => {
             <Sparkles size={16} className="text-[#FF6B00]" />
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <DashboardMetric label="Total Sales" value={loading ? '…' : summary ? money(summary.salesPaise) : '—'} icon={ShoppingCart} tone="blue" />
-            <DashboardMetric label="Total Purchases" value={loading ? '…' : summary ? money(summary.purchasesPaise) : '—'} icon={Truck} tone="amber" />
-            <DashboardMetric label="Gross Profit" value={loading ? '…' : summary ? money(summary.grossProfitPaise) : '—'} icon={TrendingUp} tone="teal" />
-            <DashboardMetric label="Total Receivable" value={loading ? '…' : summary ? money(summary.customerOutstandingPaise) : '—'} icon={WalletCards} tone="violet" />
-            <DashboardMetric label="Total Payable" value={loading ? '…' : summary ? money(summary.supplierOutstandingPaise) : '—'} icon={CircleAlert} tone="rose" />
-            <DashboardMetric label="Cash Balance" value={loading ? '…' : financialPosition ? money(financialPosition.cashbookBalancePaise) : '—'} icon={Landmark} tone="cyan" />
-            <DashboardMetric label="Total Expenses" value={loading ? '…' : summary ? money(summary.expensesPaise) : '—'} icon={ArrowUpRight} tone="amber" />
-            <DashboardMetric label="Net Profit" value={loading ? '…' : summary ? money(summary.netProfitPaise) : '—'} icon={ReceiptText} tone="navy" />
+            <DashboardMetric label="Total Sales" value={loading ? '…' : summary ? money(summary.salesPaise) : '—'} icon={ShoppingCart} tone="blue" chartData={sparklineFor('salesPaise')} chartLabel="Daily sales · 7 days" loading={metricLoading} chartError={sparklineError} />
+            <DashboardMetric label="Total Purchases" value={loading ? '…' : summary ? money(summary.purchasesPaise) : '—'} icon={Truck} tone="amber" chartData={sparklineFor('purchasesPaise')} chartLabel="Daily purchases · 7 days" loading={metricLoading} chartError={sparklineError} />
+            <DashboardMetric label="Gross Profit" value={loading ? '…' : summary ? money(summary.grossProfitPaise) : '—'} icon={TrendingUp} tone="teal" chartData={sparklineFor('grossProfitPaise')} chartLabel="Daily gross profit · 7 days" loading={metricLoading} chartError={sparklineError} />
+            <DashboardMetric label="Total Receivable" value={loading ? '…' : summary ? money(summary.customerOutstandingPaise) : '—'} icon={WalletCards} tone="violet" chartData={sparklineFor('receivedPaise')} chartLabel="Money received · 7 days" loading={metricLoading} chartError={sparklineError} />
+            <DashboardMetric label="Total Payable" value={loading ? '…' : summary ? money(summary.supplierOutstandingPaise) : '—'} icon={CircleAlert} tone="rose" chartData={sparklineFor('paidToSuppliersPaise')} chartLabel="Paid to suppliers · 7 days" loading={metricLoading} chartError={sparklineError} />
+            <DashboardMetric label="Cash Balance" value={loading ? '…' : financialPosition ? money(financialPosition.cashbookBalancePaise) : '—'} icon={Landmark} tone="cyan" chartData={cashBalanceTrend} chartLabel="Cash balance · 7 days" loading={metricLoading} chartError={sparklineError || (!financialPosition ? 'Balance unavailable' : '')} />
+            <DashboardMetric label="Total Expenses" value={loading ? '…' : summary ? money(summary.expensesPaise) : '—'} icon={ArrowUpRight} tone="amber" chartData={sparklineFor('expensesPaise')} chartLabel="Daily expenses · 7 days" loading={metricLoading} chartError={sparklineError} />
+            <DashboardMetric label="Net Profit" value={loading ? '…' : summary ? money(summary.netProfitPaise) : '—'} icon={ReceiptText} tone="navy" chartData={sparklineFor('netProfitPaise')} chartLabel="Daily net profit · 7 days" loading={metricLoading} chartError={sparklineError} />
           </div>
         </section>}
 
