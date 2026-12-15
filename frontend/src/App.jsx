@@ -1,3 +1,7 @@
+import SuperAdmin from "./Pages/SuperAdmin";
+import TeamRoles from "./Pages/TeamRoles";
+import FollowUps from "./Pages/FollowUps";
+import AdminDashboard from "./Pages/AdminDashboard";
 import { MotionConfig } from "motion/react";
 import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from "react-router-dom";
 import { AuthProvider } from "./contexts/AuthContext.jsx";
@@ -97,6 +101,10 @@ function App() {
             <Route path="/reports" element={<ProtectedRoute><PermissionRoute permissions={['reports']}><Reports /></PermissionRoute></ProtectedRoute>} />
             <Route path="/settings" element={<ProtectedRoute><PermissionRoute permissions={['settings']} role="Owner"><Settings /></PermissionRoute></ProtectedRoute>} />
             <Route path="/plans" element={<ProtectedRoute><PermissionRoute permissions={['settings']} role="Owner"><Plans /></PermissionRoute></ProtectedRoute>} />
+            <Route path="/admin" element={<ProtectedRoute><PermissionRoute permissions={['settings']} role="Owner"><AdminDashboard /></PermissionRoute></ProtectedRoute>} />
+            <Route path="/admin/super" element={<ProtectedRoute><PermissionRoute permissions={['settings']} role="Owner"><SuperAdmin /></PermissionRoute></ProtectedRoute>} />
+            <Route path="/admin/team" element={<ProtectedRoute><PermissionRoute permissions={['settings']} role="Owner"><TeamRoles /></PermissionRoute></ProtectedRoute>} />
+            <Route path="/admin/followups" element={<ProtectedRoute><PermissionRoute permissions={['settings']} role="Owner"><FollowUps /></PermissionRoute></ProtectedRoute>} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </MotionConfig>
