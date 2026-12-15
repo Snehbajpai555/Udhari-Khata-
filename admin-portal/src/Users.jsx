@@ -186,7 +186,7 @@ function MemberForm({ companyId, token, member, members, onClose, onSaved }) {
   );
 }
 
-function UserProfile({ member, members, company, onBack, onEdit, onToggle, busy, onDashboard }) {
+function UserProfile({ member, members, company, onBack, onEdit, onToggle, busy, onDashboard, canManage }) {
   const activeOwners = members.filter((item) => item.role === "Owner" && item.active).length;
   const cannotDisable = member.role === "Owner" && member.active && activeOwners <= 1;
   const grantedPermissions = PERMISSIONS.filter(({ key }) => member.permissions?.[key]);
@@ -195,10 +195,10 @@ function UserProfile({ member, members, company, onBack, onEdit, onToggle, busy,
       <div className="users-breadcrumb"><button onClick={onDashboard}>Dashboard</button><span>/</span><button onClick={onBack}>Users</button><span>/</span><strong>{member.name}</strong></div>
       <div className="page-title-row users-title-row">
         <div><h1>{member.name}</h1><p>{member.email} · {company.name}</p></div>
-        <div className="users-actions">
+        {canManage && <div className="users-actions">
           <button className="button secondary small" onClick={onEdit}><Pencil size={14} /> Edit membership</button>
           <button className={`button secondary ${member.active ? "danger" : ""} small`} disabled={busy || cannotDisable} onClick={() => onToggle(member)}>{member.active ? <><Trash2 size={14} /> Deactivate</> : "Reactivate"}</button>
-        </div>
+        </div>}
       </div>
       {cannotDisable && <p className="users-notice">This is the only active Owner. Another Owner must be active before this membership can be changed or deactivated.</p>}
       <div className="users-profile-grid">
@@ -232,7 +232,7 @@ function UserProfile({ member, members, company, onBack, onEdit, onToggle, busy,
   );
 }
 
-export default function UsersDirectory({ token, onDashboard }) {
+export default function UsersDirectory({ token, onDashboard, canManage }) {
   const [companies, setCompanies] = useState([]);
   const [companyId, setCompanyId] = useState("");
   const [members, setMembers] = useState([]);
@@ -367,8 +367,9 @@ export default function UsersDirectory({ token, onDashboard }) {
           onEdit={() => setEditingMember(selectedMember)}
           onToggle={(member) => void updateMember(member, { active: !member.active })}
           busy={busyId === selectedMember.id}
+          canManage={canManage}
         />
-        {editingMember && <MemberForm companyId={companyId} token={token} member={editingMember} members={members} onClose={() => setEditingMember(null)} onSaved={memberSaved} />}
+        {canManage && editingMember && <MemberForm companyId={companyId} token={token} member={editingMember} members={members} onClose={() => setEditingMember(null)} onSaved={memberSaved} />}
       </section>
     );
   }
@@ -379,7 +380,7 @@ export default function UsersDirectory({ token, onDashboard }) {
         <div><h1>Users</h1><p>Manage real user memberships, departments, and access for a company.</p></div>
         <div className="users-actions">
           <button className="button secondary small" disabled={!company || !filteredMembers.length} onClick={exportMembers}><Download size={14} /> Export CSV</button>
-          <button className="button primary small" disabled={!company} onClick={() => setEditingMember({ mode: "add" })}><Plus size={15} /> Add existing user</button>
+          {canManage && <button className="button primary small" disabled={!company} onClick={() => setEditingMember({ mode: "add" })}><Plus size={15} /> Add existing user</button>}
         </div>
       </div>
       <div className="users-company-select">
@@ -420,7 +421,7 @@ export default function UsersDirectory({ token, onDashboard }) {
             </div>
             <div className="table-scroll">
               <table className="users-table">
-                <thead><tr><th>Name</th><th>Role</th><th>Department</th><th>Membership</th><th>Last active</th><th>Actions</th></tr></thead>
+                <thead><tr><th>Name</th><th>Role</th><th>Department</th><th>Membership</th><th>Last active</th>{canManage && <th>Actions</th>}</tr></thead>
                 <tbody>{filteredMembers.map((member) => (
                   <tr key={member.id} className="click-row">
                     <td><div className="users-table-person"><span className="avatar users-avatar">{initials(member.name)}</span><span><button className="users-open-profile" onClick={() => setSelectedId(member.id)}>{member.name}</button><small>{member.email}</small></span></div></td>
@@ -428,7 +429,7 @@ export default function UsersDirectory({ token, onDashboard }) {
                     <td>{departmentName(member)}</td>
                     <td><span className={`users-status ${member.active ? "active" : "inactive"}`}>{member.active ? "Active" : "Inactive"}</span></td>
                     <td>{activityLabel(member.lastLoginAt)}</td>
-                    <td><div className="users-row-actions"><button className="button secondary small" aria-label={`Edit ${member.name}`} onClick={() => setEditingMember(member)}><Pencil size={13} /></button><button className={`button secondary ${member.active ? "danger" : ""} small`} disabled={busyId === member.id || (member.active && member.role === "Owner" && activeOwners <= 1)} aria-label={`${member.active ? "Deactivate" : "Reactivate"} ${member.name}`} onClick={() => void updateMember(member, { active: !member.active })}>{member.active ? <Trash2 size={13} /> : "Reactivate"}</button></div></td>
+                    {canManage && <td><div className="users-row-actions"><button className="button secondary small" aria-label={`Edit ${member.name}`} onClick={() => setEditingMember(member)}><Pencil size={13} /></button><button className={`button secondary ${member.active ? "danger" : ""} small`} disabled={busyId === member.id || (member.active && member.role === "Owner" && activeOwners <= 1)} aria-label={`${member.active ? "Deactivate" : "Reactivate"} ${member.name}`} onClick={() => void updateMember(member, { active: !member.active })}>{member.active ? <Trash2 size={13} /> : "Reactivate"}</button></div></td>}
                   </tr>
                 ))}</tbody>
               </table>
@@ -440,7 +441,7 @@ export default function UsersDirectory({ token, onDashboard }) {
       )}
       {!company && !loadingCompanies && !error && <div className="empty-state">Select a company to load its real members.</div>}
       {loadingCompanies && <div className="empty-state">Loading registered companies...</div>}
-      {editingMember && company && <MemberForm companyId={companyId} token={token} member={editingMember.id ? editingMember : null} members={members} onClose={() => setEditingMember(null)} onSaved={memberSaved} />}
+      {canManage && editingMember && company && <MemberForm companyId={companyId} token={token} member={editingMember.id ? editingMember : null} members={members} onClose={() => setEditingMember(null)} onSaved={memberSaved} />}
     </section>
   );
 }

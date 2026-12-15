@@ -1,15 +1,25 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import express from "express";
 import mongoose from "mongoose";
 import { z } from "zod";
 import Invoice from "../models/Invoice.js";
+import AdminActivityLog from "../models/AdminActivityLog.js";
+import AdminAnnouncement from "../models/AdminAnnouncement.js";
+import PlatformPayment from "../models/PlatformPayment.js";
 import Shop from "../models/Shop.js";
 import Staff from "../models/Staff.js";
+import SupportTicket from "../models/SupportTicket.js";
+import SuperAdminDepartment from "../models/SuperAdminDepartment.js";
+import SuperAdminFollowUp from "../models/SuperAdminFollowUp.js";
+import SuperAdminTeamMember from "../models/SuperAdminTeamMember.js";
 import SubscriptionPlan from "../models/SubscriptionPlan.js";
 import SuperAdminAuditLog from "../models/SuperAdminAuditLog.js";
 import User from "../models/User.js";
 import { BUSINESS_TYPES } from "../config/businessTypes.js";
-import { requireSuperAdmin, signSuperAdminToken } from "../middlewares/superAdminAuth.js";
+import { requireSuperAdmin, requireSuperAdminPermission, signSuperAdminToken } from "../middlewares/superAdminAuth.js";
+import { hashPassword, verifyPassword } from "../utils/password.js";
+import { hasSuperAdminPermission, permissionsForSuperAdminRole, SUPER_ADMIN_ROLES } from "../utils/superAdminRoles.js";
 
 const router = express.Router();
 const INACTIVE_AFTER_DAYS = 60;
@@ -141,6 +151,17 @@ async function appendAudit(req, session, action, before, after, shop) {
   }], { session });
 }
 
+async function appendAdminActivity(req, action, resource, resourceId = "", details = null) {
+  await AdminActivityLog.create({
+    actorId: req.superAdminId || null,
+    actorEmail: auditActor(req),
+    action,
+    resource,
+    resourceId: String(resourceId || ""),
+    details,
+  });
+}
+
 router.post("/login", async (req, res) => {
   const schema = z.object({
     email: z.string().trim().email().max(254),
@@ -154,24 +175,393 @@ router.post("/login", async (req, res) => {
   const configuredEmail = process.env.SUPER_ADMIN_EMAIL;
   const configuredPassword = process.env.SUPER_ADMIN_PASSWORD;
   const secret = process.env.SUPER_ADMIN_JWT_SECRET;
-  if (!configuredEmail || !configuredPassword || !secret || secret.length < 32) {
-    return res.status(503).json({ success: false, message: "Super Admin credentials are not configured on the server." });
+  if (!secret || secret.length < 32) {
+    return res.status(503).json({ success: false, message: "Super Admin authentication is not configured on the server." });
   }
 
-  const emailMatches = sameSecret(parsed.data.email.toLowerCase(), configuredEmail.trim().toLowerCase());
-  const passwordMatches = sameSecret(parsed.data.password, configuredPassword);
-  if (!emailMatches || !passwordMatches) {
+  const email = parsed.data.email.toLowerCase();
+  if (configuredEmail && configuredPassword &&
+    sameSecret(email, configuredEmail.trim().toLowerCase()) &&
+    sameSecret(parsed.data.password, configuredPassword)) {
+    const admin = {
+      email: configuredEmail.trim().toLowerCase(),
+      name: "Super Admin",
+      role: "Super Admin",
+      permissions: permissionsForSuperAdminRole("Super Admin"),
+    };
+    try {
+      return res.json({
+        success: true,
+        accessToken: signSuperAdminToken(admin),
+        admin,
+      });
+    } catch (error) {
+      return res.status(503).json({ success: false, message: error.message });
+    }
+  }
+
+  const member = await SuperAdminTeamMember.findOne({ email, active: true }).select("+password");
+  if (!member || !(await verifyPassword(parsed.data.password, member.password))) {
     return res.status(401).json({ success: false, message: "Invalid Super Admin credentials." });
   }
-
+  member.lastLoginAt = new Date();
+  await member.save();
+  const admin = {
+    id: String(member._id),
+    email: member.email,
+    name: member.name,
+    role: member.role,
+    permissions: permissionsForSuperAdminRole(member.role),
+  };
   try {
-    return res.json({ success: true, accessToken: signSuperAdminToken(configuredEmail.trim()), admin: { email: configuredEmail.trim() } });
+    return res.json({
+      success: true,
+      accessToken: signSuperAdminToken({ ...admin, memberId: admin.id }),
+      admin,
+    });
   } catch (error) {
     return res.status(503).json({ success: false, message: error.message });
   }
 });
 
 router.use(requireSuperAdmin);
+
+router.get("/me", async (req, res) => {
+  return res.json({
+    success: true,
+    admin: {
+      id: req.superAdminId || null,
+      email: req.superAdminEmail,
+      name: req.superAdminName,
+      role: req.superAdminRole,
+      permissions: permissionsForSuperAdminRole(req.superAdminRole),
+    },
+  });
+});
+
+function serializeAdminTeamMember(member) {
+  return {
+    id: String(member._id),
+    name: member.name,
+    email: member.email,
+    phone: member.phone || "",
+    role: member.role,
+    departmentId: member.departmentId?._id ? String(member.departmentId._id) : member.departmentId ? String(member.departmentId) : "",
+    department: member.departmentId?.name || "",
+    active: member.active,
+    lastLoginAt: member.lastLoginAt,
+    createdAt: member.createdAt,
+  };
+}
+
+function serializeDepartment(department) {
+  return {
+    id: String(department._id),
+    name: department.name,
+    description: department.description,
+    active: department.active,
+    createdAt: department.createdAt,
+  };
+}
+
+router.get("/team", requireSuperAdminPermission("team:read"), async (_req, res, next) => {
+  try {
+    const members = await SuperAdminTeamMember.find()
+      .populate("departmentId", "name")
+      .sort({ createdAt: -1, _id: -1 })
+      .lean();
+    return res.json({ success: true, data: members.map(serializeAdminTeamMember) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/team", requireSuperAdminPermission("team:write"), async (req, res, next) => {
+  const parsed = z.object({
+    name: z.string().trim().min(1).max(120),
+    email: z.string().trim().email().max(254),
+    password: z.string().min(8).max(256),
+    phone: z.string().trim().max(40).optional().default(""),
+    departmentId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
+    role: z.enum(SUPER_ADMIN_ROLES),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: "Enter a valid name, email, password, and admin role." });
+  }
+  try {
+    if (parsed.data.departmentId) {
+      const department = await SuperAdminDepartment.findOne({ _id: parsed.data.departmentId, active: true }).lean();
+      if (!department) return res.status(400).json({ success: false, message: "Choose an active department." });
+    }
+    const member = await SuperAdminTeamMember.create({
+      ...parsed.data,
+      email: parsed.data.email.toLowerCase(),
+      password: await hashPassword(parsed.data.password),
+      departmentId: parsed.data.departmentId || null,
+      createdByEmail: auditActor(req),
+    });
+    await member.populate("departmentId", "name");
+    await appendAdminActivity(req, "team-member.created", "team-member", member._id, {
+      name: member.name,
+      email: member.email,
+      role: member.role,
+      departmentId: member.departmentId ? String(member.departmentId) : null,
+    });
+    return res.status(201).json({ success: true, data: serializeAdminTeamMember(member) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.patch("/team/:id", requireSuperAdminPermission("team:write"), async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid admin team member." });
+  }
+  const parsed = z.object({
+    name: z.string().trim().min(1).max(120).optional(),
+    email: z.string().trim().email().max(254).optional(),
+    phone: z.string().trim().max(40).optional(),
+    password: z.string().min(8).max(256).optional(),
+    departmentId: z.union([z.string().regex(/^[a-f\d]{24}$/i), z.literal("")]).optional(),
+    role: z.enum(SUPER_ADMIN_ROLES).optional(),
+    active: z.boolean().optional(),
+  }).strict().refine((value) => Object.keys(value).length > 0).safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: "Submit at least one valid admin team change." });
+  }
+  if (req.superAdminId === req.params.id &&
+    (parsed.data.active === false || parsed.data.role !== undefined)) {
+    return res.status(409).json({ success: false, message: "You cannot deactivate or change the role of your own admin account." });
+  }
+  try {
+    if (parsed.data.departmentId) {
+      const department = await SuperAdminDepartment.findOne({ _id: parsed.data.departmentId, active: true }).lean();
+      if (!department) return res.status(400).json({ success: false, message: "Choose an active department." });
+    }
+    const member = await SuperAdminTeamMember.findById(req.params.id).select("+password");
+    if (!member) return res.status(404).json({ success: false, message: "Admin team member not found." });
+    const before = serializeAdminTeamMember(member);
+    if (parsed.data.name !== undefined) member.name = parsed.data.name;
+    if (parsed.data.email !== undefined) member.email = parsed.data.email.toLowerCase();
+    if (parsed.data.phone !== undefined) member.phone = parsed.data.phone;
+    if (parsed.data.departmentId !== undefined) member.departmentId = parsed.data.departmentId || null;
+    if (parsed.data.role !== undefined) member.role = parsed.data.role;
+    if (parsed.data.active !== undefined) member.active = parsed.data.active;
+    if (parsed.data.password !== undefined) member.password = await hashPassword(parsed.data.password);
+    await member.save();
+    await member.populate("departmentId", "name");
+    await appendAdminActivity(req, "team-member.updated", "team-member", member._id, {
+      before,
+      after: serializeAdminTeamMember(member),
+    });
+    return res.json({ success: true, data: serializeAdminTeamMember(member) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/departments", requireSuperAdminPermission("team:read"), async (_req, res, next) => {
+  try {
+    const departments = await SuperAdminDepartment.find().sort({ name: 1, _id: 1 }).lean();
+    return res.json({ success: true, data: departments.map(serializeDepartment) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/departments", requireSuperAdminPermission("team:write"), async (req, res, next) => {
+  const parsed = z.object({
+    name: z.string().trim().min(1).max(100),
+    description: z.string().trim().max(500).optional().default(""),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: "Enter a department name and valid description." });
+  }
+  try {
+    const department = await SuperAdminDepartment.create({
+      ...parsed.data,
+      nameKey: parsed.data.name.toLocaleLowerCase("en-US"),
+      createdByEmail: auditActor(req),
+    });
+    await appendAdminActivity(req, "department.created", "department", department._id, {
+      name: department.name,
+    });
+    return res.status(201).json({ success: true, data: serializeDepartment(department) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.patch("/departments/:id", requireSuperAdminPermission("team:write"), async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid department." });
+  }
+  const parsed = z.object({
+    name: z.string().trim().min(1).max(100).optional(),
+    description: z.string().trim().max(500).optional(),
+    active: z.boolean().optional(),
+  }).strict().refine((value) => Object.keys(value).length > 0).safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: "Submit a valid department change." });
+  }
+  try {
+    const department = await SuperAdminDepartment.findById(req.params.id);
+    if (!department) return res.status(404).json({ success: false, message: "Department not found." });
+    if (parsed.data.name !== undefined) {
+      department.name = parsed.data.name;
+      department.nameKey = parsed.data.name.toLocaleLowerCase("en-US");
+    }
+    if (parsed.data.description !== undefined) department.description = parsed.data.description;
+    if (parsed.data.active !== undefined) department.active = parsed.data.active;
+    await department.save();
+    await appendAdminActivity(req, "department.updated", "department", department._id, {
+      name: department.name,
+      active: department.active,
+    });
+    return res.json({ success: true, data: serializeDepartment(department) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+async function serializePlatformUsers(users) {
+  if (!users.length) return [];
+  const userIds = users.map((user) => user._id);
+  const memberships = await Staff.find({ user: { $in: userIds } })
+    .select("user shop active")
+    .lean();
+  const shopIds = [...new Set(memberships.map((membership) => String(membership.shop)))];
+  const shops = await Shop.find({ _id: { $in: shopIds } })
+    .select("name businessType accountStatus archivedAt owner subscriptionPlan")
+    .lean();
+  const shopsById = new Map(shops.map((shop) => [String(shop._id), shop]));
+  const membershipsByUser = new Map();
+  for (const membership of memberships) {
+    const company = shopsById.get(String(membership.shop));
+    if (!company) continue;
+    const list = membershipsByUser.get(String(membership.user)) || [];
+    list.push({
+      id: String(company._id),
+      name: company.name,
+      businessType: company.businessType,
+      accountStatus: company.archivedAt ? "Archived" : company.accountStatus,
+      subscriptionPlan: company.subscriptionPlan,
+      membershipActive: membership.active,
+    });
+    membershipsByUser.set(String(membership.user), list);
+  }
+  return users.map((user) => ({
+    id: String(user._id),
+    name: user.name,
+    email: user.email,
+    phone: user.phone,
+    businessName: user.businessName,
+    role: user.role,
+    accountStatus: user.accountStatus || "Active",
+    blockedAt: user.blockedAt || null,
+    blockedReason: user.blockedReason || "",
+    createdAt: user.createdAt,
+    lastLoginAt: user.lastLoginAt,
+    businesses: membershipsByUser.get(String(user._id)) || [],
+  }));
+}
+
+const userListSchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  search: z.string().trim().max(120).optional().default(""),
+  status: z.enum(["Active", "Blocked"]).optional(),
+  from: z.string().date().optional(),
+  to: z.string().date().optional(),
+});
+
+router.get("/users", requireSuperAdminPermission("users:read"), async (req, res, next) => {
+  const parsed = userListSchema.safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Invalid user filters." });
+  const { page, limit, search, status, from, to } = parsed.data;
+  if (from && to && from > to) return res.status(400).json({ success: false, message: "Start date must be on or before end date." });
+
+  const filter = {};
+  const conditions = [];
+  if (status === "Blocked") filter.accountStatus = "Blocked";
+  if (status === "Active") conditions.push({ $or: [{ accountStatus: "Active" }, { accountStatus: { $exists: false } }] });
+  if (search) {
+    const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(escaped, "i");
+    conditions.push({ $or: [{ name: pattern }, { email: pattern }, { phone: pattern }, { businessName: pattern }] });
+  }
+  if (from || to) {
+    const createdAt = {};
+    if (from) createdAt.$gte = new Date(`${from}T00:00:00.000Z`);
+    if (to) createdAt.$lte = new Date(`${to}T23:59:59.999Z`);
+    conditions.push({ createdAt });
+  }
+  if (conditions.length) filter.$and = conditions;
+
+  try {
+    const [users, total] = await Promise.all([
+      User.find(filter)
+        .select("name email phone businessName role accountStatus blockedAt blockedReason createdAt lastLoginAt")
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      User.countDocuments(filter),
+    ]);
+    return res.json({
+      success: true,
+      data: await serializePlatformUsers(users),
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/users/:id", requireSuperAdminPermission("users:read"), async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid user account." });
+  }
+  try {
+    const user = await User.findById(req.params.id)
+      .select("name email phone businessName role accountStatus blockedAt blockedReason createdAt lastLoginAt")
+      .lean();
+    if (!user) return res.status(404).json({ success: false, message: "User account not found." });
+    return res.json({ success: true, data: (await serializePlatformUsers([user]))[0] });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.patch("/users/:id/status", requireSuperAdminPermission("users:write"), async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid user account." });
+  }
+  const parsed = z.object({
+    accountStatus: z.enum(["Active", "Blocked"]),
+    reason: z.string().trim().max(500).optional().default(""),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Choose a valid user account status." });
+  try {
+    const user = await User.findById(req.params.id);
+    if (!user) return res.status(404).json({ success: false, message: "User account not found." });
+    const before = { accountStatus: user.accountStatus || "Active", blockedReason: user.blockedReason || "" };
+    user.accountStatus = parsed.data.accountStatus;
+    user.blockedAt = parsed.data.accountStatus === "Blocked" ? new Date() : null;
+    user.blockedReason = parsed.data.accountStatus === "Blocked" ? parsed.data.reason : "";
+    await user.save();
+    await appendAdminActivity(req, "user.status-changed", "user", user._id, {
+      before,
+      after: { accountStatus: user.accountStatus, blockedReason: user.blockedReason },
+    });
+    return res.json({
+      success: true,
+      data: (await serializePlatformUsers([user.toObject()]))[0],
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
 
 const subscriptionPlanSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -182,7 +572,7 @@ const subscriptionPlanSchema = z.object({
   active: z.boolean().optional().default(true),
 });
 
-router.get("/plans", async (_req, res, next) => {
+router.get("/plans", requireSuperAdminPermission("plans:read"), async (_req, res, next) => {
   try {
     const data = await SubscriptionPlan.find().sort({ createdAt: -1 }).lean();
     return res.json({ success: true, data });
@@ -191,7 +581,7 @@ router.get("/plans", async (_req, res, next) => {
   }
 });
 
-router.post("/plans", async (req, res, next) => {
+router.post("/plans", requireSuperAdminPermission("plans:write"), async (req, res, next) => {
   const parsed = subscriptionPlanSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ success: false, message: "Enter a plan name, valid price, duration, and features." });
@@ -204,7 +594,7 @@ router.post("/plans", async (req, res, next) => {
   }
 });
 
-router.patch("/plans/:id", async (req, res, next) => {
+router.patch("/plans/:id", requireSuperAdminPermission("plans:write"), async (req, res, next) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     return res.status(400).json({ success: false, message: "Invalid subscription plan." });
   }
@@ -225,15 +615,51 @@ router.patch("/plans/:id", async (req, res, next) => {
   }
 });
 
-router.get("/dashboard", async (_req, res, next) => {
+router.get("/dashboard", requireSuperAdminPermission("dashboard:read"), async (_req, res, next) => {
   try {
     const now = new Date();
     const inactiveBefore = new Date(now.getTime() - INACTIVE_AFTER_DAYS * 24 * 60 * 60 * 1000);
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const sixMonthsAgo = new Date(now.getFullYear(), now.getMonth() - 5, 1);
+    const upcomingLimit = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
     const today = new Date(now);
     today.setHours(0, 0, 0, 0);
+    const tomorrow = new Date(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
     const activeAccount = { archivedAt: null, accountStatus: { $ne: "Suspended" } };
     const availableAccount = { archivedAt: null };
-    const [totalCompanies, activeCompanies, inactiveCompanies, suspendedCompanies, archivedCompanies, newCompaniesToday, premiumCompanies, paidCompanies, unpaidCompanies, notRequiredCompanies] = await Promise.all([
+    const nonFreeSubscription = { subscriptionPlan: { $nin: ["Free"] } };
+    const [
+      totalCompanies,
+      activeCompanies,
+      inactiveCompanies,
+      suspendedCompanies,
+      archivedCompanies,
+      newCompaniesToday,
+      premiumCompanies,
+      paidCompanies,
+      unpaidCompanies,
+      notRequiredCompanies,
+      totalUsers,
+      activeUsers,
+      inactiveUsers,
+      blockedUsers,
+      totalSubscriptions,
+      activeSubscriptions,
+      expiredSubscriptions,
+      upcomingExpirations,
+      revenueTotals,
+      monthlyRevenueTotals,
+      userGrowth,
+      revenueByMonth,
+      recentUsers,
+      recentPayments,
+      newRegistrationsToday,
+      pendingPayments,
+      todayFollowUps,
+      teamMembers,
+      teamFollowUpCounts,
+    ] = await Promise.all([
       Shop.countDocuments(availableAccount),
       Shop.countDocuments({ ...activeAccount, lastLoginAt: { $gte: inactiveBefore } }),
       Shop.countDocuments({
@@ -247,10 +673,74 @@ router.get("/dashboard", async (_req, res, next) => {
       Shop.countDocuments({ ...availableAccount, paymentStatus: "Paid" }),
       Shop.countDocuments({ ...availableAccount, paymentStatus: "Unpaid" }),
       Shop.countDocuments({ ...availableAccount, paymentStatus: "Not required" }),
+      User.countDocuments(),
+      User.countDocuments({ accountStatus: { $ne: "Blocked" }, lastLoginAt: { $gte: inactiveBefore } }),
+      User.countDocuments({
+        accountStatus: { $ne: "Blocked" },
+        $or: [{ lastLoginAt: { $lt: inactiveBefore } }, { lastLoginAt: null }],
+      }),
+      User.countDocuments({ accountStatus: "Blocked" }),
+      Shop.countDocuments({ ...availableAccount, ...nonFreeSubscription }),
+      Shop.countDocuments({
+        ...activeAccount,
+        ...nonFreeSubscription,
+        $or: [{ subscriptionExpiresAt: null }, { subscriptionExpiresAt: { $gte: now } }],
+      }),
+      Shop.countDocuments({ ...availableAccount, ...nonFreeSubscription, subscriptionExpiresAt: { $lt: now } }),
+      Shop.countDocuments({
+        ...activeAccount,
+        ...nonFreeSubscription,
+        subscriptionExpiresAt: { $gte: now, $lte: upcomingLimit },
+      }),
+      PlatformPayment.aggregate([
+        { $match: { status: "Successful" } },
+        { $group: { _id: null, totalPaise: { $sum: "$amountPaise" }, count: { $sum: 1 } } },
+      ]),
+      PlatformPayment.aggregate([
+        { $match: { status: "Successful", paidAt: { $gte: monthStart, $lte: now } } },
+        { $group: { _id: null, totalPaise: { $sum: "$amountPaise" }, count: { $sum: 1 } } },
+      ]),
+      User.aggregate([
+        { $match: { createdAt: { $gte: sixMonthsAgo } } },
+        { $group: { _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } }, count: { $sum: 1 } } },
+        { $sort: { _id: 1 } },
+      ]),
+      PlatformPayment.aggregate([
+        { $match: { status: "Successful", paidAt: { $gte: sixMonthsAgo, $lte: now } } },
+        { $group: { _id: { $dateToString: { format: "%Y-%m", date: "$paidAt" } }, totalPaise: { $sum: "$amountPaise" } } },
+        { $sort: { _id: 1 } },
+      ]),
+      User.find().select("name email phone createdAt accountStatus").sort({ createdAt: -1 }).limit(5).lean(),
+      PlatformPayment.find().populate("user", "name email").populate("shop", "name")
+        .sort({ createdAt: -1 }).limit(5).lean(),
+      User.countDocuments({ createdAt: { $gte: today, $lt: tomorrow } }),
+      PlatformPayment.countDocuments({ status: "Pending" }),
+      SuperAdminFollowUp.countDocuments({ dueAt: { $gte: today, $lt: tomorrow }, status: { $ne: "Cancelled" } }),
+      SuperAdminTeamMember.find().select("name role active").sort({ name: 1, _id: 1 }).lean(),
+      SuperAdminFollowUp.aggregate([
+        {
+          $group: {
+            _id: "$assignedTo",
+            totalFollowUps: { $sum: 1 },
+            completedFollowUps: { $sum: { $cond: [{ $eq: ["$status", "Completed"] }, 1, 0] } },
+            pendingFollowUps: { $sum: { $cond: [{ $eq: ["$status", "Pending"] }, 1, 0] } },
+            overdueFollowUps: {
+              $sum: {
+                $cond: [
+                  { $and: [{ $eq: ["$status", "Pending"] }, { $lt: ["$dueAt", now] }] },
+                  1,
+                  0,
+                ],
+              },
+            },
+          },
+        },
+      ]),
     ]);
-    return res.json({
-      success: true,
-      data: {
+    const followUpCountsByMember = new Map(teamFollowUpCounts.map((entry) => [String(entry._id), entry]));
+    const totalRevenuePaise = revenueTotals[0]?.totalPaise || 0;
+    const monthlyRevenuePaise = monthlyRevenueTotals[0]?.totalPaise || 0;
+    const data = {
         totalCompanies,
         activeCompanies,
         inactiveCompanies,
@@ -262,15 +752,90 @@ router.get("/dashboard", async (_req, res, next) => {
         paidCompanies,
         unpaidCompanies,
         notRequiredCompanies,
+        totalUsers,
+        activeUsers,
+        inactiveUsers,
+        blockedUsers,
+        newRegistrationsToday,
+        pendingPayments,
+        todayFollowUps,
+        teamPerformance: teamMembers.map((member) => {
+          const counts = followUpCountsByMember.get(String(member._id));
+          return {
+            id: String(member._id),
+            name: member.name,
+            role: member.role,
+            active: member.active,
+            totalFollowUps: counts?.totalFollowUps || 0,
+            completedFollowUps: counts?.completedFollowUps || 0,
+            pendingFollowUps: counts?.pendingFollowUps || 0,
+            overdueFollowUps: counts?.overdueFollowUps || 0,
+          };
+        }),
+        totalSubscriptions,
+        activeSubscriptions,
+        expiredSubscriptions,
+        upcomingExpirations,
+        totalRevenuePaise,
+        monthlyRevenuePaise,
+        successfulPayments: revenueTotals[0]?.count || 0,
+        monthlySuccessfulPayments: monthlyRevenueTotals[0]?.count || 0,
+        userGrowth,
+        revenueByMonth,
+        recentUsers: recentUsers.map((user) => ({
+          id: String(user._id),
+          name: user.name,
+          email: user.email,
+          phone: user.phone,
+          accountStatus: user.accountStatus || "Active",
+          createdAt: user.createdAt,
+        })),
+        recentPayments: recentPayments.map((payment) => ({
+          id: String(payment._id),
+          transactionId: payment.transactionId,
+          amountPaise: payment.amountPaise,
+          status: payment.status,
+          paidAt: payment.paidAt,
+          user: payment.user,
+          shop: payment.shop,
+        })),
         inactiveAfterDays: INACTIVE_AFTER_DAYS,
-      },
-    });
+    };
+    if (!hasSuperAdminPermission(_req.superAdminRole, "finance:read")) {
+      delete data.totalRevenuePaise;
+      delete data.monthlyRevenuePaise;
+      delete data.successfulPayments;
+      delete data.monthlySuccessfulPayments;
+      delete data.revenueByMonth;
+      delete data.recentPayments;
+    }
+    if (!hasSuperAdminPermission(_req.superAdminRole, "payments:read")) {
+      delete data.pendingPayments;
+    }
+    if (!hasSuperAdminPermission(_req.superAdminRole, "subscriptions:read")) {
+      delete data.premiumCompanies;
+      delete data.freeCompanies;
+      delete data.paidCompanies;
+      delete data.unpaidCompanies;
+      delete data.notRequiredCompanies;
+      delete data.totalSubscriptions;
+      delete data.activeSubscriptions;
+      delete data.expiredSubscriptions;
+      delete data.upcomingExpirations;
+    }
+    if (!hasSuperAdminPermission(_req.superAdminRole, "followups:read")) {
+      delete data.todayFollowUps;
+    }
+    if (!hasSuperAdminPermission(_req.superAdminRole, "team:read")) {
+      delete data.teamPerformance;
+    }
+    return res.json({ success: true, data });
   } catch (error) {
     return next(error);
   }
 });
 
-router.get("/owners", async (req, res, next) => {
+router.get("/owners", requireSuperAdminPermission("companies:write"), async (req, res, next) => {
   const schema = z.object({
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(50).default(20),
@@ -313,7 +878,7 @@ router.get("/owners", async (req, res, next) => {
   }
 });
 
-router.post("/companies", async (req, res, next) => {
+router.post("/companies", requireSuperAdminPermission("companies:write"), async (req, res, next) => {
   const schema = z.object({
     ownerId: z.string().refine(mongoose.isValidObjectId, "Invalid owner ID."),
     name: z.string().trim().min(1).max(120),
@@ -365,25 +930,40 @@ router.post("/companies", async (req, res, next) => {
   }
 });
 
-router.get("/companies", async (req, res, next) => {
+router.get("/companies", requireSuperAdminPermission("companies:read"), async (req, res, next) => {
   const schema = z.object({
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(20),
     search: z.string().trim().max(120).optional().default(""),
     activity: z.enum(["Active", "Inactive"]).optional(),
     plan: z.string().trim().min(1).max(80).optional(),
+    businessType: z.enum(BUSINESS_TYPES).optional(),
     payment: z.enum(["Paid", "Unpaid", "Not required"]).optional(),
+    subscriptionStatus: z.enum(["active", "expired", "upcoming"]).optional(),
     status: z.enum(["Active", "Suspended", "Archived"]).optional(),
   });
   const parsed = schema.safeParse(req.query);
   if (!parsed.success) return res.status(400).json({ success: false, message: "Invalid company filters." });
 
   try {
-    const { page, limit, search, activity, plan, payment, status } = parsed.data;
+    const { page, limit, search, activity, plan, businessType, payment, subscriptionStatus, status } = parsed.data;
     const filter = {};
     const conditions = [];
     if (plan) filter.subscriptionPlan = plan;
+    if (businessType) filter.businessType = businessType;
     if (payment) filter.paymentStatus = payment;
+    if (subscriptionStatus) {
+      const now = new Date();
+      const upcomingLimit = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+      conditions.push({ subscriptionPlan: { $nin: ["Free"] } });
+      if (subscriptionStatus === "active") {
+        conditions.push({ $or: [{ subscriptionExpiresAt: null }, { subscriptionExpiresAt: { $gte: now } }] });
+      } else if (subscriptionStatus === "expired") {
+        conditions.push({ subscriptionExpiresAt: { $lt: now } });
+      } else {
+        conditions.push({ subscriptionExpiresAt: { $gte: now, $lte: upcomingLimit } });
+      }
+    }
     if (status === "Archived") conditions.push({ archivedAt: { $ne: null } });
     else {
       conditions.push({ archivedAt: null });
@@ -451,7 +1031,7 @@ router.get("/companies", async (req, res, next) => {
   }
 });
 
-router.get("/audit-logs", async (req, res, next) => {
+router.get("/audit-logs", requireSuperAdminPermission("activity:read"), async (req, res, next) => {
   const parsed = z.object({
     page: z.coerce.number().int().min(1).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(25),
@@ -478,7 +1058,33 @@ router.get("/audit-logs", async (req, res, next) => {
   }
 });
 
-router.patch("/companies/:id/status", async (req, res, next) => {
+router.get("/admin-activity", requireSuperAdminPermission("activity:read"), async (req, res, next) => {
+  const parsed = z.object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(25),
+  }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Invalid admin activity filters." });
+  try {
+    const { page, limit } = parsed.data;
+    const [data, total] = await Promise.all([
+      AdminActivityLog.find()
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      AdminActivityLog.countDocuments(),
+    ]);
+    return res.json({
+      success: true,
+      data,
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.patch("/companies/:id/status", requireSuperAdminPermission("companies:write"), async (req, res, next) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     return res.status(400).json({ success: false, message: "Invalid company ID." });
   }
@@ -527,7 +1133,7 @@ router.patch("/companies/:id/status", async (req, res, next) => {
   }
 });
 
-router.post("/companies/:id/archive", async (req, res, next) => {
+router.post("/companies/:id/archive", requireSuperAdminPermission("companies:write"), async (req, res, next) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     return res.status(400).json({ success: false, message: "Invalid company ID." });
   }
@@ -572,7 +1178,7 @@ router.post("/companies/:id/archive", async (req, res, next) => {
   }
 });
 
-router.post("/companies/:id/restore", async (req, res, next) => {
+router.post("/companies/:id/restore", requireSuperAdminPermission("companies:write"), async (req, res, next) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     return res.status(400).json({ success: false, message: "Invalid company ID." });
   }
@@ -618,7 +1224,7 @@ router.post("/companies/:id/restore", async (req, res, next) => {
   }
 });
 
-router.get("/companies/:id", async (req, res, next) => {
+router.get("/companies/:id", requireSuperAdminPermission("companies:read"), async (req, res, next) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     return res.status(400).json({ success: false, message: "Invalid company ID." });
   }
@@ -655,7 +1261,7 @@ router.get("/companies/:id", async (req, res, next) => {
   }
 });
 
-router.get("/companies/:id/users", async (req, res, next) => {
+router.get("/companies/:id/users", requireSuperAdminPermission("users:read"), async (req, res, next) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     return res.status(400).json({ success: false, message: "Invalid company ID." });
   }
@@ -675,7 +1281,7 @@ router.get("/companies/:id/users", async (req, res, next) => {
   }
 });
 
-router.get("/companies/:id/users/candidates", async (req, res, next) => {
+router.get("/companies/:id/users/candidates", requireSuperAdminPermission("users:write"), async (req, res, next) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     return res.status(400).json({ success: false, message: "Invalid company ID." });
   }
@@ -711,7 +1317,7 @@ router.get("/companies/:id/users/candidates", async (req, res, next) => {
   }
 });
 
-router.post("/companies/:id/users", async (req, res, next) => {
+router.post("/companies/:id/users", requireSuperAdminPermission("users:write"), async (req, res, next) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     return res.status(400).json({ success: false, message: "Invalid company ID." });
   }
@@ -783,7 +1389,7 @@ router.post("/companies/:id/users", async (req, res, next) => {
   }
 });
 
-router.patch("/companies/:id/users/:userId", async (req, res, next) => {
+router.patch("/companies/:id/users/:userId", requireSuperAdminPermission("users:write"), async (req, res, next) => {
   if (!mongoose.isValidObjectId(req.params.id) || !mongoose.isValidObjectId(req.params.userId)) {
     return res.status(400).json({ success: false, message: "Invalid company or user ID." });
   }
@@ -873,7 +1479,7 @@ router.patch("/companies/:id/users/:userId", async (req, res, next) => {
   }
 });
 
-router.patch("/companies/:id/subscription", async (req, res, next) => {
+router.patch("/companies/:id/subscription", requireSuperAdminPermission("subscriptions:write"), async (req, res, next) => {
   if (!mongoose.isValidObjectId(req.params.id)) {
     return res.status(400).json({ success: false, message: "Invalid company ID." });
   }
@@ -944,6 +1550,426 @@ router.patch("/companies/:id/subscription", async (req, res, next) => {
     return next(error);
   } finally {
     if (session) await session.endSession();
+  }
+});
+
+router.get("/payments", requireSuperAdminPermission("payments:read"), async (req, res, next) => {
+  const parsed = z.object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    status: z.enum(["Successful", "Pending", "Failed"]).optional(),
+    search: z.string().trim().max(120).optional().default(""),
+    from: z.string().date().optional(),
+    to: z.string().date().optional(),
+  }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Invalid payment filters." });
+  const { page, limit, status, search, from, to } = parsed.data;
+  if (from && to && from > to) return res.status(400).json({ success: false, message: "Start date must be on or before end date." });
+
+  const filter = {};
+  const conditions = [];
+  if (status) filter.status = status;
+  if (search) {
+    const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(escaped, "i");
+    conditions.push({ $or: [{ transactionId: pattern }, { notes: pattern }] });
+  }
+  if (from || to) {
+    const paidAt = {};
+    if (from) paidAt.$gte = new Date(`${from}T00:00:00.000Z`);
+    if (to) paidAt.$lte = new Date(`${to}T23:59:59.999Z`);
+    conditions.push({ paidAt });
+  }
+  if (conditions.length) filter.$and = conditions;
+
+  try {
+    const [payments, total] = await Promise.all([
+      PlatformPayment.find(filter)
+        .populate("user", "name email phone")
+        .populate("shop", "name businessType")
+        .sort({ paidAt: -1, createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      PlatformPayment.countDocuments(filter),
+    ]);
+    return res.json({
+      success: true,
+      data: payments,
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+      note: "Payment records are entered from verified external receipts; this portal does not process or refund payments.",
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/payments", requireSuperAdminPermission("payments:write"), async (req, res, next) => {
+  const parsed = z.object({
+    transactionId: z.string().trim().min(1).max(120),
+    userId: z.string().refine(mongoose.isValidObjectId),
+    shopId: z.string().refine(mongoose.isValidObjectId),
+    amountPaise: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    method: z.enum(["Cash", "UPI", "Bank", "Card", "Other"]),
+    status: z.enum(["Successful", "Pending", "Failed"]),
+    paidAt: z.string().datetime().nullable().optional(),
+    notes: z.string().trim().max(500).optional().default(""),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: "Enter a valid external transaction ID, user, business, amount, method, and status." });
+  }
+
+  let session;
+  try {
+    session = await mongoose.startSession();
+    let paymentId;
+    let missingUser = false;
+    let missingShop = false;
+    let unrelatedAccount = false;
+    await session.withTransaction(async () => {
+      const [user, shop] = await Promise.all([
+        User.findById(parsed.data.userId).session(session).lean(),
+        Shop.findById(parsed.data.shopId).session(session),
+      ]);
+      if (!user) {
+        missingUser = true;
+        return;
+      }
+      if (!shop) {
+        missingShop = true;
+        return;
+      }
+      const isOwner = String(shop.owner) === String(user._id);
+      const membership = isOwner ? null : await Staff.findOne({
+        shop: shop._id,
+        user: user._id,
+        active: true,
+      }).session(session);
+      if (!isOwner && !membership) {
+        unrelatedAccount = true;
+        return;
+      }
+      const [payment] = await PlatformPayment.create([{
+        ...parsed.data,
+        user: user._id,
+        shop: shop._id,
+        paidAt: parsed.data.paidAt ? new Date(parsed.data.paidAt) : null,
+        createdByEmail: auditActor(req),
+      }], { session });
+      if (payment.status === "Successful") {
+        shop.paymentStatus = "Paid";
+        await shop.save({ session });
+      }
+      await AdminActivityLog.create([{
+        actorId: req.superAdminId || null,
+        actorEmail: auditActor(req),
+        action: "platform-payment.recorded",
+        resource: "platform-payment",
+        resourceId: String(payment._id),
+        details: {
+          transactionId: payment.transactionId,
+          amountPaise: payment.amountPaise,
+          status: payment.status,
+          shopId: String(shop._id),
+        },
+      }], { session });
+      paymentId = payment._id;
+    });
+    if (missingUser) return res.status(404).json({ success: false, message: "User account not found." });
+    if (missingShop) return res.status(404).json({ success: false, message: "Business not found." });
+    if (unrelatedAccount) return res.status(400).json({ success: false, message: "The selected user is not associated with this business." });
+    const payment = await PlatformPayment.findById(paymentId)
+      .populate("user", "name email phone")
+      .populate("shop", "name businessType")
+      .lean();
+    return res.status(201).json({ success: true, data: payment });
+  } catch (error) {
+    return next(error);
+  } finally {
+    if (session) await session.endSession();
+  }
+});
+
+router.get("/reports/summary", requireSuperAdminPermission("reports:read"), async (req, res, next) => {
+  const parsed = z.object({
+    from: z.string().date().optional(),
+    to: z.string().date().optional(),
+  }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Enter valid report dates." });
+  const now = new Date();
+  const from = parsed.data.from
+    ? new Date(`${parsed.data.from}T00:00:00.000Z`)
+    : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11, 1));
+  const to = parsed.data.to ? new Date(`${parsed.data.to}T23:59:59.999Z`) : now;
+  if (from > to) return res.status(400).json({ success: false, message: "Start date must be on or before end date." });
+  const range = { $gte: from, $lte: to };
+
+  try {
+    const [
+      registrations,
+      businesses,
+      paymentSummary,
+      userGrowth,
+      businessGrowth,
+      revenueByMonth,
+      subscriptionsByPlan,
+    ] = await Promise.all([
+      User.countDocuments({ createdAt: range }),
+      Shop.countDocuments({ createdAt: range }),
+      PlatformPayment.aggregate([
+        { $match: { status: "Successful", paidAt: range } },
+        { $group: { _id: null, amountPaise: { $sum: "$amountPaise" }, count: { $sum: 1 } } },
+      ]),
+      User.aggregate([
+        { $match: { createdAt: range } },
+        { $group: { _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } }, count: { $sum: 1 } } },
+        { $sort: { _id: 1 } },
+      ]),
+      Shop.aggregate([
+        { $match: { createdAt: range } },
+        { $group: { _id: { $dateToString: { format: "%Y-%m", date: "$createdAt" } }, count: { $sum: 1 } } },
+        { $sort: { _id: 1 } },
+      ]),
+      PlatformPayment.aggregate([
+        { $match: { status: "Successful", paidAt: range } },
+        { $group: { _id: { $dateToString: { format: "%Y-%m", date: "$paidAt" } }, amountPaise: { $sum: "$amountPaise" }, count: { $sum: 1 } } },
+        { $sort: { _id: 1 } },
+      ]),
+      Shop.aggregate([
+        { $match: { createdAt: range } },
+        { $group: { _id: "$subscriptionPlan", count: { $sum: 1 } } },
+        { $sort: { count: -1, _id: 1 } },
+      ]),
+    ]);
+    const data = {
+        from,
+        to,
+        registrations,
+        businesses,
+        successfulPayments: paymentSummary[0]?.count || 0,
+        revenuePaise: paymentSummary[0]?.amountPaise || 0,
+        userGrowth,
+        businessGrowth,
+        revenueByMonth,
+        subscriptionsByPlan,
+        revenueSource: "Manually recorded external payment receipts",
+    };
+    if (!hasSuperAdminPermission(req.superAdminRole, "finance:read")) {
+      delete data.successfulPayments;
+      delete data.revenuePaise;
+      delete data.revenueByMonth;
+      delete data.revenueSource;
+    }
+    if (!hasSuperAdminPermission(req.superAdminRole, "subscriptions:read")) {
+      delete data.subscriptionsByPlan;
+    }
+    return res.json({ success: true, data });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/support/tickets", requireSuperAdminPermission("support:read"), async (req, res, next) => {
+  const parsed = z.object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    status: z.enum(["Pending", "In Progress", "Resolved"]).optional(),
+    priority: z.enum(["Low", "Medium", "High", "Urgent"]).optional(),
+    search: z.string().trim().max(120).optional().default(""),
+  }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Invalid support ticket filters." });
+  const filter = {};
+  if (parsed.data.status) filter.status = parsed.data.status;
+  if (parsed.data.priority) filter.priority = parsed.data.priority;
+  if (parsed.data.search) {
+    const escaped = parsed.data.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(escaped, "i");
+    filter.$or = [
+      { ticketId: pattern },
+      { subject: pattern },
+      { description: pattern },
+      { contactName: pattern },
+      { contactEmail: pattern },
+    ];
+  }
+  try {
+    const [tickets, total] = await Promise.all([
+      SupportTicket.find(filter)
+        .populate("user", "name email phone")
+        .populate("shop", "name businessType")
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((parsed.data.page - 1) * parsed.data.limit)
+        .limit(parsed.data.limit)
+        .lean(),
+      SupportTicket.countDocuments(filter),
+    ]);
+    return res.json({
+      success: true,
+      data: tickets,
+      pagination: {
+        page: parsed.data.page,
+        limit: parsed.data.limit,
+        total,
+        pages: Math.ceil(total / parsed.data.limit),
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/support/tickets", requireSuperAdminPermission("support:write"), async (req, res, next) => {
+  const parsed = z.object({
+    subject: z.string().trim().min(1).max(160),
+    description: z.string().trim().min(1).max(10000),
+    priority: z.enum(["Low", "Medium", "High", "Urgent"]).default("Medium"),
+    userId: z.string().refine(mongoose.isValidObjectId).optional(),
+    shopId: z.string().refine(mongoose.isValidObjectId).optional(),
+    contactName: z.string().trim().max(120).optional().default(""),
+    contactEmail: z.string().trim().email().max(254).or(z.literal("")).optional().default(""),
+    contactPhone: z.string().trim().max(30).optional().default(""),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Enter a ticket subject and description with valid contact details." });
+  try {
+    let user = null;
+    let shop = null;
+    if (parsed.data.userId) {
+      user = await User.findById(parsed.data.userId).select("name email phone").lean();
+      if (!user) return res.status(404).json({ success: false, message: "User account not found." });
+    }
+    if (parsed.data.shopId) {
+      shop = await Shop.findById(parsed.data.shopId).select("name owner").lean();
+      if (!shop) return res.status(404).json({ success: false, message: "Business not found." });
+      if (user && String(shop.owner) !== String(user._id)) {
+        const membership = await Staff.exists({ shop: shop._id, user: user._id, active: true });
+        if (!membership) return res.status(400).json({ success: false, message: "The selected user is not associated with this business." });
+      }
+    }
+    const ticket = await SupportTicket.create({
+      ...parsed.data,
+      user: user?._id || null,
+      shop: shop?._id || null,
+      contactName: parsed.data.contactName || user?.name || "",
+      contactEmail: parsed.data.contactEmail || user?.email || "",
+      contactPhone: parsed.data.contactPhone || user?.phone || "",
+      ticketId: `UK-${Date.now()}-${randomBytes(3).toString("hex").toUpperCase()}`,
+      createdByEmail: auditActor(req),
+    });
+    await appendAdminActivity(req, "support-ticket.created", "support-ticket", ticket._id, {
+      ticketId: ticket.ticketId,
+      subject: ticket.subject,
+      priority: ticket.priority,
+    });
+    return res.status(201).json({ success: true, data: ticket });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.patch("/support/tickets/:id", requireSuperAdminPermission("support:write"), async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ success: false, message: "Invalid support ticket." });
+  const parsed = z.object({
+    status: z.enum(["Pending", "In Progress", "Resolved"]).optional(),
+    priority: z.enum(["Low", "Medium", "High", "Urgent"]).optional(),
+    reply: z.string().trim().min(1).max(5000).optional(),
+  }).strict().refine((value) => Object.keys(value).length > 0).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Submit a valid status, priority, or reply." });
+  try {
+    const ticket = await SupportTicket.findById(req.params.id);
+    if (!ticket) return res.status(404).json({ success: false, message: "Support ticket not found." });
+    const before = { status: ticket.status, priority: ticket.priority, replyCount: ticket.replies.length };
+    if (parsed.data.status) {
+      ticket.status = parsed.data.status;
+      ticket.resolvedAt = parsed.data.status === "Resolved" ? new Date() : null;
+    }
+    if (parsed.data.priority) ticket.priority = parsed.data.priority;
+    if (parsed.data.reply) {
+      ticket.replies.push({ authorEmail: auditActor(req), message: parsed.data.reply });
+    }
+    await ticket.save();
+    await appendAdminActivity(req, "support-ticket.updated", "support-ticket", ticket._id, {
+      before,
+      after: { status: ticket.status, priority: ticket.priority, replyCount: ticket.replies.length },
+    });
+    return res.json({ success: true, data: ticket });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/announcements", requireSuperAdminPermission("announcements:read"), async (_req, res, next) => {
+  try {
+    const data = await AdminAnnouncement.find().sort({ createdAt: -1, _id: -1 }).lean();
+    return res.json({
+      success: true,
+      data,
+      delivery: "Announcements are recorded in the admin portal. No customer-facing notification channel is configured.",
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.post("/announcements", requireSuperAdminPermission("announcements:write"), async (req, res, next) => {
+  const parsed = z.object({
+    title: z.string().trim().min(1).max(160),
+    message: z.string().trim().min(1).max(10000),
+    audience: z.enum(["All users", "Business owners"]).default("All users"),
+    status: z.enum(["Draft", "Published"]).default("Draft"),
+  }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Enter a valid announcement title, message, and audience." });
+  try {
+    const announcement = await AdminAnnouncement.create({
+      ...parsed.data,
+      publishedAt: parsed.data.status === "Published" ? new Date() : null,
+      createdByEmail: auditActor(req),
+    });
+    await appendAdminActivity(req, "announcement.created", "announcement", announcement._id, {
+      title: announcement.title,
+      status: announcement.status,
+      audience: announcement.audience,
+    });
+    return res.status(201).json({
+      success: true,
+      data: announcement,
+      delivery: "Announcement saved. No customer-facing notification channel is configured.",
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.patch("/announcements/:id", requireSuperAdminPermission("announcements:write"), async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ success: false, message: "Invalid announcement." });
+  const parsed = z.object({
+    title: z.string().trim().min(1).max(160).optional(),
+    message: z.string().trim().min(1).max(10000).optional(),
+    audience: z.enum(["All users", "Business owners"]).optional(),
+    status: z.enum(["Draft", "Published"]).optional(),
+  }).strict().refine((value) => Object.keys(value).length > 0).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Submit valid announcement changes." });
+  try {
+    const announcement = await AdminAnnouncement.findById(req.params.id);
+    if (!announcement) return res.status(404).json({ success: false, message: "Announcement not found." });
+    if (parsed.data.title !== undefined) announcement.title = parsed.data.title;
+    if (parsed.data.message !== undefined) announcement.message = parsed.data.message;
+    if (parsed.data.audience !== undefined) announcement.audience = parsed.data.audience;
+    if (parsed.data.status !== undefined) {
+      announcement.status = parsed.data.status;
+      announcement.publishedAt = parsed.data.status === "Published" ? new Date() : null;
+    }
+    await announcement.save();
+    await appendAdminActivity(req, "announcement.updated", "announcement", announcement._id, {
+      status: announcement.status,
+      audience: announcement.audience,
+    });
+    return res.json({
+      success: true,
+      data: announcement,
+      delivery: "Announcement saved. No customer-facing notification channel is configured.",
+    });
+  } catch (error) {
+    return next(error);
   }
 });
 

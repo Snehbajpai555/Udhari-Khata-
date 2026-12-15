@@ -31,6 +31,12 @@ export async function login(req, res, next) {
     if (!user || !(await verifyPassword(password, user.password))) {
       return res.status(401).json({ message: "Invalid credentials." });
     }
+    if (user.accountStatus === "Blocked") {
+      return res.status(403).json({
+        success: false,
+        message: "This user account is blocked. Contact support for assistance.",
+      });
+    }
 
     const memberships = await Staff.find({ user: user._id, active: true })
       .sort({ updatedAt: -1 })

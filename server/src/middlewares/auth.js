@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import Staff from "../models/Staff.js";
 import Shop from "../models/Shop.js";
+import User from "../models/User.js";
 import { verifyAccessToken } from "../utils/tokens.js";
 
 export async function requireAuth(req, res, next) {
@@ -11,6 +12,16 @@ export async function requireAuth(req, res, next) {
 
   try {
     const payload = verifyAccessToken(authorization.slice(7));
+    if (!mongoose.isValidObjectId(payload.sub)) {
+      return res.status(401).json({ success: false, message: "Invalid or expired session." });
+    }
+    const user = await User.findById(payload.sub).select("accountStatus").lean();
+    if (!user) {
+      return res.status(401).json({ success: false, message: "Invalid or expired session." });
+    }
+    if (user.accountStatus === "Blocked") {
+      return res.status(403).json({ success: false, message: "This user account is blocked. Contact support for assistance." });
+    }
     req.userId = payload.sub;
     req.shopId = payload.shopId || null;
     return next();

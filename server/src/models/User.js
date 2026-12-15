@@ -39,6 +39,13 @@ const userSchema = new mongoose.Schema(
       unique: true,
       trim: true,
     },
+    accountStatus: {
+      type: String,
+      enum: ["Active", "Blocked"],
+      default: "Active",
+    },
+    blockedAt: { type: Date, default: null },
+    blockedReason: { type: String, trim: true, maxlength: 500, default: "" },
     lastLoginAt: { type: Date, default: null },
   },
   {

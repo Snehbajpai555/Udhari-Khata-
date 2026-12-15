@@ -5,7 +5,9 @@ import {
   ArrowDownToLine,
   ArrowRight,
   Archive,
+  BarChart3,
   BadgeCheck,
+  BellRing,
   Building2,
   CalendarDays,
   CheckCircle2,
@@ -15,6 +17,7 @@ import {
   Crown,
   CreditCard,
   Filter,
+  Headset,
   History,
   LayoutDashboard,
   LockKeyhole,
@@ -24,12 +27,24 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Settings,
   ShieldCheck,
+  UserCog,
   Users,
+  Wallet,
   X,
 } from "lucide-react";
 import { apiRequest, formatDate } from "./api.js";
 import UsersDirectory from "./Users.jsx";
+import UserAccounts from "./UserAccounts.jsx";
+import TeamManagement from "./TeamManagement.jsx";
+import Payments from "./Payments.jsx";
+import SupportTickets from "./SupportTickets.jsx";
+import Reports from "./Reports.jsx";
+import Announcements from "./Announcements.jsx";
+import ActivityHistory from "./ActivityHistory.jsx";
+import AdminSettings from "./AdminSettings.jsx";
+import { hasAdminPermission } from "./roles.js";
 
 const TOKEN_KEY = "udhari-super-admin-token";
 const BUSINESS_LABELS = {
@@ -119,7 +134,7 @@ function Login({ onLogin }) {
         <p className="eyebrow">Udhari Khata · Admin Control</p>
         <h1>Super Admin sign in</h1>
         <p className="muted">
-          Manage companies, account activity, and subscription status.
+          Secure access to the team, customers, finances, and platform operations.
         </p>
         {error && (
           <div className="alert error">
@@ -274,7 +289,7 @@ function CompanyTable({ companies, onOpen, loading }) {
   );
 }
 
-function CompanyDialog({ company, onClose, onEditPlan, onAccountAction }) {
+function CompanyDialog({ company, onClose, onEditPlan, onAccountAction, canEditSubscription, canManageBusiness }) {
   const [details, setDetails] = useState(company);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -449,15 +464,15 @@ function CompanyDialog({ company, onClose, onEditPlan, onAccountAction }) {
                 Payment status is currently recorded manually. Razorpay sync can
                 be connected after payment setup.
               </p>
-              <button
+              {canEditSubscription && <button
                 className="button primary full"
                 disabled={details.accountStatus === "Archived"}
                 onClick={() => onEditPlan(details)}
               >
                 Manage subscription
-              </button>
+              </button>}
             </section>
-            <section className="detail-section">
+            {canManageBusiness && <section className="detail-section">
               <h3>
                 <ShieldCheck size={16} /> Account controls
               </h3>
@@ -501,7 +516,7 @@ function CompanyDialog({ company, onClose, onEditPlan, onAccountAction }) {
                   </button>
                 </>
               )}
-            </section>
+            </section>}
           </>
         )}
       </section>
@@ -1167,13 +1182,19 @@ function Dashboard({
   onCreateCompany,
   onExport,
   exporting,
+  canCreateCompany,
+  canViewPayments,
+  canViewFinance,
+  canViewSubscriptions,
+  canViewFollowUps,
+  canViewTeam,
 }) {
   return (
     <>
       <div className="page-title-row">
         <div>
           <h1>Udhari Khata Dashboard</h1>
-          <p>Live operational and business subscription overview</p>
+          <p>Live customer, revenue, payment, and team overview</p>
         </div>
         <div className="range-pill">
           <CalendarDays size={15} /> Updated {formatDate(new Date())}
@@ -1194,10 +1215,10 @@ function Dashboard({
             <button className="button welcome-button" onClick={onViewAll}>
               View companies <ArrowRight size={16} />
             </button>
-            <button className="button welcome-quiet" onClick={onCreateCompany}>
+            {canCreateCompany && <button className="button welcome-quiet" onClick={onCreateCompany}>
               <Plus size={15} />
               Add company
-            </button>
+            </button>}
           </div>
         </article>
         <Metric
@@ -1221,13 +1242,23 @@ function Dashboard({
           icon={PauseCircle}
           tone="red"
         />
-        <Metric
+        {canViewSubscriptions && <Metric
           label="Paid subscriptions"
           value={summary?.paidCompanies}
           note={`${summary?.unpaidCompanies ?? 0} pending payments`}
           icon={Crown}
           tone="purple"
-        />
+        />}
+      </section>
+      <section className="admin-summary-grid">
+        <Metric label="Total customers" value={summary?.totalUsers} note="Registered platform accounts" icon={Users} tone="blue" />
+        <Metric label="Active customers" value={summary?.activeUsers} note="Signed in within the last 60 days" icon={Activity} tone="green" />
+        <Metric label="Inactive customers" value={summary?.inactiveUsers} note="No sign-in in the last 60 days" icon={PauseCircle} tone="red" />
+        <Metric label="New registrations" value={summary?.newRegistrationsToday} note="Registered today" icon={Users} tone="purple" />
+        {canViewFinance && <Metric label="Total revenue" value={`₹${((summary?.totalRevenuePaise || 0) / 100).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`} note="Successful recorded subscription payments" icon={Wallet} tone="green" />}
+        {canViewPayments && <Metric label="Pending payments" value={summary?.pendingPayments} note={`${summary?.unpaidCompanies ?? 0} businesses marked unpaid`} icon={CreditCard} tone="red" />}
+        {canViewFollowUps && <Metric label="Today's follow-ups" value={summary?.todayFollowUps} note="Scheduled for today" icon={CalendarDays} tone="blue" />}
+        {canViewSubscriptions && <Metric label="Active subscriptions" value={summary?.activeSubscriptions} note={`${summary?.expiredSubscriptions ?? 0} expired`} icon={CreditCard} tone="purple" />}
       </section>
       <CompanyDirectory
         companies={companies}
@@ -1236,8 +1267,23 @@ function Dashboard({
         onViewAll={onViewAll}
         onExport={onExport}
         exporting={exporting}
+        canCreateCompany={canCreateCompany}
         compact
       />
+      <div className="admin-dashboard-grid">
+        <section className="directory-card">
+          <div className="directory-heading"><div><h2>Recent registrations</h2><p>Latest real platform user accounts</p></div></div>
+          {!summary?.recentUsers?.length ? <div className="empty-state">No user registrations yet.</div> : <div className="table-scroll"><table><thead><tr><th>User</th><th>Status</th><th>Registered</th></tr></thead><tbody>{summary.recentUsers.map((user) => <tr key={user.id}><td><strong>{user.name}</strong><small>{user.email}</small></td><td>{user.accountStatus}</td><td>{formatDate(user.createdAt)}</td></tr>)}</tbody></table></div>}
+        </section>
+        <section className="directory-card">
+          <div className="directory-heading"><div><h2>Monthly user growth</h2><p>Registrations grouped by month</p></div></div>
+          {!summary?.userGrowth?.length ? <div className="empty-state">No user registrations in this period.</div> : <div className="table-scroll"><table><thead><tr><th>Month</th><th>New users</th></tr></thead><tbody>{summary.userGrowth.map((item) => <tr key={item._id}><td>{item._id}</td><td>{item.count}</td></tr>)}</tbody></table></div>}
+        </section>
+        {canViewTeam && <section className="directory-card">
+          <div className="directory-heading"><div><h2>Team performance</h2><p>Follow-up activity by employee</p></div></div>
+          {!summary?.teamPerformance?.length ? <div className="empty-state">No team members yet.</div> : <div className="table-scroll"><table><thead><tr><th>Employee</th><th>Role</th><th>Completed</th><th>Pending</th><th>Overdue</th></tr></thead><tbody>{summary.teamPerformance.map((member) => <tr key={member.id}><td><strong>{member.name}</strong><small>{member.active ? "Active" : "Disabled"}</small></td><td>{member.role}</td><td>{member.completedFollowUps}</td><td>{member.pendingFollowUps}</td><td>{member.overdueFollowUps}</td></tr>)}</tbody></table></div>}
+        </section>}
+      </div>
     </>
   );
 }
@@ -1250,6 +1296,7 @@ function CompanyDirectory({
   onCreateCompany,
   onExport,
   exporting,
+  canCreateCompany,
   compact = false,
 }) {
   return (
@@ -1268,7 +1315,7 @@ function CompanyDirectory({
             <ArrowDownToLine size={15} />
             {exporting ? "Preparing…" : "Export CSV"}
           </button>
-          {!compact && (
+          {!compact && canCreateCompany && (
             <button className="button primary small" onClick={onCreateCompany}>
               <Plus size={15} />
               Add company
@@ -1293,7 +1340,7 @@ function CompanyDirectory({
   );
 }
 
-function SubscriptionPlans({ token, onPlansChanged }) {
+function SubscriptionPlans({ token, onPlansChanged, canManage }) {
   const [plans, setPlans] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -1402,9 +1449,9 @@ function SubscriptionPlans({ token, onPlansChanged }) {
             <h2>Plan catalog</h2>
             <p>Activating a plan is immediate; payment stays unpaid until checkout is connected.</p>
           </div>
-          <button className="button primary small" onClick={startNewPlan}>
+          {canManage && <button className="button primary small" onClick={startNewPlan}>
             <Plus size={15} /> Add plan
-          </button>
+          </button>}
         </div>
         {error && <div className="alert error demo-alert"><AlertCircle size={17} />{error}</div>}
         {notice && <p className="demo-notice"><CheckCircle2 size={15} />{notice}</p>}
@@ -1444,7 +1491,7 @@ function SubscriptionPlans({ token, onPlansChanged }) {
                   <td>{item.durationDays} days</td>
                   <td>{item.features.join(" · ") || "—"}</td>
                   <td>{item.active ? "Available" : "Hidden"}</td>
-                  <td><button className="button secondary small" onClick={() => editPlan(item)}>Edit</button></td>
+                  <td>{canManage && <button className="button secondary small" onClick={() => editPlan(item)}>Edit</button>}</td>
                 </tr>
               ))}</tbody>
             </table>
@@ -1460,6 +1507,13 @@ function App() {
   const [adminEmail, setAdminEmail] = useState(
     () => sessionStorage.getItem("udhari-super-admin-email") || "",
   );
+  const [admin, setAdmin] = useState(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem("udhari-super-admin-profile") || "null");
+    } catch {
+      return null;
+    }
+  });
   const [view, setView] = useState("dashboard");
   const [summary, setSummary] = useState(null);
   const [companies, setCompanies] = useState([]);
@@ -1472,6 +1526,8 @@ function App() {
   const [plan, setPlan] = useState("");
   const [payment, setPayment] = useState("");
   const [accountStatus, setAccountStatus] = useState("");
+  const [subscriptionStatus, setSubscriptionStatus] = useState("");
+  const [businessTypeFilter, setBusinessTypeFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [selectedCompany, setSelectedCompany] = useState(null);
@@ -1484,7 +1540,39 @@ function App() {
   const [auditPage, setAuditPage] = useState(1);
   const [auditLoading, setAuditLoading] = useState(false);
   const [auditError, setAuditError] = useState("");
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 760);
+  const can = (permission) => hasAdminPermission(admin, permission);
+
+  useEffect(() => {
+    const updateSidebarForViewport = () => setSidebarOpen(window.innerWidth > 760);
+    window.addEventListener("resize", updateSidebarForViewport);
+    return () => window.removeEventListener("resize", updateSidebarForViewport);
+  }, []);
+
+  useEffect(() => {
+    if (!token) {
+      setAdmin(null);
+      return undefined;
+    }
+    let active = true;
+    apiRequest("/api/super-admin/me", { token })
+      .then((result) => {
+        if (!active) return;
+        setAdmin(result.admin);
+        setAdminEmail(result.admin.email);
+        sessionStorage.setItem("udhari-super-admin-email", result.admin.email);
+        sessionStorage.setItem("udhari-super-admin-profile", JSON.stringify(result.admin));
+      })
+      .catch(() => {
+        if (!active) return;
+        sessionStorage.removeItem(TOKEN_KEY);
+        sessionStorage.removeItem("udhari-super-admin-email");
+        sessionStorage.removeItem("udhari-super-admin-profile");
+        setToken(null);
+        setAdmin(null);
+      });
+    return () => { active = false; };
+  }, [token]);
 
   const query = useMemo(
     () =>
@@ -1494,10 +1582,12 @@ function App() {
         ...(search ? { search } : {}),
         ...(activity ? { activity } : {}),
         ...(plan ? { plan } : {}),
+        ...(businessTypeFilter ? { businessType: businessTypeFilter } : {}),
         ...(payment ? { payment } : {}),
         ...(accountStatus ? { status: accountStatus } : {}),
+        ...(view === "subscriptions" && subscriptionStatus ? { subscriptionStatus } : {}),
       }).toString(),
-    [accountStatus, activity, page, payment, plan, search, view],
+    [accountStatus, activity, businessTypeFilter, page, payment, plan, search, subscriptionStatus, view],
   );
 
   const loadData = useCallback(async () => {
@@ -1528,7 +1618,7 @@ function App() {
   }, [loadData]);
 
   const loadPlanOptions = useCallback(async () => {
-    if (!token) return;
+    if (!token || !hasAdminPermission(admin, "plans:read")) return;
     setPlanOptionsError("");
     try {
       const result = await apiRequest("/api/super-admin/plans", { token });
@@ -1536,14 +1626,14 @@ function App() {
     } catch (requestError) {
       setPlanOptionsError(requestError.message);
     }
-  }, [token]);
+  }, [admin, token]);
 
   useEffect(() => {
     void loadPlanOptions();
   }, [loadPlanOptions]);
 
   const loadAudit = useCallback(async () => {
-    if (!token) return;
+    if (!token || !hasAdminPermission(admin, "activity:read")) return;
     setAuditLoading(true);
     setAuditError("");
     try {
@@ -1558,7 +1648,7 @@ function App() {
     } finally {
       setAuditLoading(false);
     }
-  }, [auditPage, token]);
+  }, [admin, auditPage, token]);
 
   useEffect(() => {
     if (view === "audit") void loadAudit();
@@ -1571,14 +1661,18 @@ function App() {
     });
     sessionStorage.setItem(TOKEN_KEY, result.accessToken);
     sessionStorage.setItem("udhari-super-admin-email", result.admin.email);
+    sessionStorage.setItem("udhari-super-admin-profile", JSON.stringify(result.admin));
     setAdminEmail(result.admin.email);
+    setAdmin(result.admin);
     setToken(result.accessToken);
   };
 
   const logout = () => {
     sessionStorage.removeItem(TOKEN_KEY);
     sessionStorage.removeItem("udhari-super-admin-email");
+    sessionStorage.removeItem("udhari-super-admin-profile");
     setToken(null);
+    setAdmin(null);
     setSummary(null);
     setCompanies([]);
     setAuditEntries([]);
@@ -1588,12 +1682,14 @@ function App() {
     setView(nextView);
     setPage(1);
     setAuditPage(1);
-    setMobileNavOpen(false);
+    if (window.innerWidth <= 760) setSidebarOpen(false);
     setSearch("");
     setActivity("");
     setAccountStatus("");
     setPlan("");
     setPayment("");
+    setSubscriptionStatus("");
+    setBusinessTypeFilter("");
   };
 
   const handleCompanySaved = (updatedCompany) => {
@@ -1623,8 +1719,10 @@ function App() {
         ...(search ? { search } : {}),
         ...(activity ? { activity } : {}),
         ...(plan ? { plan } : {}),
+        ...(businessTypeFilter ? { businessType: businessTypeFilter } : {}),
         ...(payment ? { payment } : {}),
         ...(accountStatus ? { status: accountStatus } : {}),
+        ...(view === "subscriptions" && subscriptionStatus ? { subscriptionStatus } : {}),
       });
       const firstPage = await apiRequest(
         `/api/super-admin/companies?${params}`,
@@ -1656,23 +1754,34 @@ function App() {
     setActivity("");
     setPlan("");
     setPayment("");
+    setSubscriptionStatus("");
+    setBusinessTypeFilter("");
     if (view === "companies") void loadData();
   };
 
   if (!token) return <Login onLogin={login} />;
+  if (!admin) return <main className="admin-session-loading">Verifying admin session…</main>;
 
   const menu = [
-    { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-    { id: "users", label: "Users", icon: Users },
-    { id: "companies", label: "Companies", icon: Building2 },
-    { id: "subscriptions", label: "Subscriptions", icon: CreditCard },
-    { id: "plans", label: "Plan catalog", icon: CreditCard },
-    { id: "audit", label: "Activity history", icon: ClipboardList },
-  ];
+    { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, permission: "dashboard:read" },
+    { id: "accounts", label: "User accounts", icon: Users, permission: "users:read" },
+    { id: "users", label: "Company members", icon: UserCog, permission: "users:read" },
+    { id: "companies", label: "Businesses", icon: Building2, permission: "companies:read" },
+    { id: "subscriptions", label: "Subscriptions", icon: CreditCard, permission: "subscriptions:read" },
+    { id: "plans", label: "Plan catalog", icon: CreditCard, permission: "plans:read" },
+    { id: "payments", label: "Payments", icon: Wallet, permission: "payments:read" },
+    { id: "support", label: "Support", icon: Headset, permission: "support:read" },
+    { id: "reports", label: "Reports", icon: BarChart3, permission: "reports:read" },
+    { id: "announcements", label: "Notifications", icon: BellRing, permission: "announcements:read" },
+    { id: "audit", label: "Company audit", icon: ClipboardList, permission: "activity:read" },
+    { id: "activity", label: "Admin activity", icon: History, permission: "activity:read" },
+    { id: "team", label: "Team & roles", icon: UserCog, permission: "team:read" },
+    { id: "settings", label: "Settings", icon: Settings, permission: "settings:read" },
+  ].filter((item) => can(item.permission));
 
   return (
-    <div className="admin-app">
-      <aside className={`sidebar ${mobileNavOpen ? "open" : ""}`}>
+    <div className={`admin-app ${sidebarOpen ? "sidebar-open" : ""}`}>
+      <aside id="admin-sidebar" className={`sidebar ${sidebarOpen ? "open" : "closed"}`}>
         <div className="sidebar-brand">
           <div className="brand-mark">
             <ShieldCheck size={20} />
@@ -1683,13 +1792,13 @@ function App() {
           </div>
           <button
             className="icon-button mobile-close"
-            onClick={() => setMobileNavOpen(false)}
+            onClick={() => setSidebarOpen(false)}
             aria-label="Close navigation"
           >
             <X size={18} />
           </button>
         </div>
-        <div className="admin-label">SUPER ADMIN</div>
+        <div className="admin-label">{admin.role.toUpperCase()}</div>
         <nav>
           {menu.map(({ id, label, icon: Icon }) => (
             <button
@@ -1704,32 +1813,24 @@ function App() {
               )}
             </button>
           ))}
-          <div className="nav-subitem">
+          {can("subscriptions:read") && <div className="nav-subitem">
             <button
               onClick={() => {
-                setView("subscriptions");
-                setPlan("");
+                navTo("subscriptions");
                 setPayment("Paid");
-                setAccountStatus("");
-                setPage(1);
-                setMobileNavOpen(false);
               }}
             >
               <BadgeCheck size={15} /> Paid plans
             </button>
             <button
               onClick={() => {
-                setView("subscriptions");
-                setPlan("");
+                navTo("subscriptions");
                 setPayment("Unpaid");
-                setAccountStatus("");
-                setPage(1);
-                setMobileNavOpen(false);
               }}
             >
               <AlertCircle size={15} /> Payment pending
             </button>
-          </div>
+          </div>}
         </nav>
         <div className="sidebar-bottom">
           <div className="security-note">
@@ -1747,7 +1848,7 @@ function App() {
           <div className="admin-profile">
             <div className="avatar admin-avatar">UK</div>
             <div>
-              <strong>Udhari Admin</strong>
+              <strong>{admin.name}</strong>
               <small>{adminEmail || "Super Admin"}</small>
             </div>
             <button className="icon-button" title="Sign out" onClick={logout}>
@@ -1756,10 +1857,10 @@ function App() {
           </div>
         </div>
       </aside>
-      {mobileNavOpen && (
+      {sidebarOpen && (
         <button
           className="mobile-shade"
-          onClick={() => setMobileNavOpen(false)}
+          onClick={() => setSidebarOpen(false)}
           aria-label="Close menu"
         />
       )}
@@ -1767,8 +1868,10 @@ function App() {
         <header className="topbar">
           <button
             className="menu-toggle"
-            onClick={() => setMobileNavOpen(true)}
-            aria-label="Open menu"
+            onClick={() => setSidebarOpen((open) => !open)}
+            aria-label={sidebarOpen ? "Close navigation" : "Open navigation"}
+            aria-expanded={sidebarOpen}
+            aria-controls="admin-sidebar"
           >
             <Filter size={18} />
           </button>
@@ -1784,7 +1887,7 @@ function App() {
               <i /> Secure session
             </span>
             <div className="avatar admin-avatar">UK</div>
-            <strong>Udhari Admin</strong>
+            <strong>{admin.name}</strong>
           </div>
         </header>
         <div className="content">
@@ -1810,9 +1913,25 @@ function App() {
             </div>
           )}
           {view === "users" ? (
-            <UsersDirectory token={token} onDashboard={() => navTo("dashboard")} />
+            <UsersDirectory token={token} onDashboard={() => navTo("dashboard")} canManage={can("users:write")} />
+          ) : view === "accounts" ? (
+            <UserAccounts token={token} canManage={can("users:write")} />
+          ) : view === "team" ? (
+            <TeamManagement token={token} canManage={can("team:write")} />
+          ) : view === "payments" ? (
+            <Payments token={token} canRecord={can("payments:write")} />
+          ) : view === "support" ? (
+            <SupportTickets token={token} canManage={can("support:write")} />
+          ) : view === "reports" ? (
+            <Reports token={token} canViewFinance={can("finance:read")} canViewSubscriptions={can("subscriptions:read")} />
+          ) : view === "announcements" ? (
+            <Announcements token={token} canManage={can("announcements:write")} />
+          ) : view === "activity" ? (
+            <ActivityHistory token={token} />
+          ) : view === "settings" ? (
+            <AdminSettings admin={admin} />
           ) : view === "plans" ? (
-            <SubscriptionPlans token={token} onPlansChanged={loadPlanOptions} />
+            <SubscriptionPlans token={token} onPlansChanged={loadPlanOptions} canManage={can("plans:write")} />
           ) : view === "dashboard" ? (
             <Dashboard
               summary={summary}
@@ -1823,6 +1942,12 @@ function App() {
               onExport={exportCompanies}
               exporting={exporting}
               loading={loading}
+              canCreateCompany={can("companies:write")}
+              canViewPayments={can("payments:read")}
+              canViewFinance={can("finance:read")}
+              canViewSubscriptions={can("subscriptions:read")}
+              canViewFollowUps={can("followups:read")}
+              canViewTeam={can("team:read")}
             />
           ) : view === "audit" ? (
             <>
@@ -1866,7 +1991,7 @@ function App() {
                   <h1>
                     {view === "subscriptions"
                       ? "Subscriptions"
-                      : "Companies"}
+                      : "Businesses"}
                   </h1>
                   <p>
                     {view === "subscriptions"
@@ -1932,6 +2057,17 @@ function App() {
                     .map((item) => <option key={item._id}>{item.name}</option>)}
                 </select>
                 <select
+                aria-label="Filter by business type"
+                value={businessTypeFilter}
+                onChange={(event) => {
+                  setBusinessTypeFilter(event.target.value);
+                  setPage(1);
+                }}
+                >
+                <option value="">All business types</option>
+                {Object.entries(BUSINESS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+                <select
                   aria-label="Filter by payment"
                   value={payment}
                   onChange={(event) => {
@@ -1944,15 +2080,20 @@ function App() {
                   <option>Unpaid</option>
                   <option>Not required</option>
                 </select>
-                {(search || activity || plan || payment || accountStatus) && (
+                {view === "subscriptions" && <select aria-label="Filter by subscription status" value={subscriptionStatus} onChange={(event) => { setSubscriptionStatus(event.target.value); setPage(1); }}>
+                  <option value="">All subscription dates</option><option value="active">Active</option><option value="expired">Expired</option><option value="upcoming">Expires within 30 days</option>
+                </select>}
+                {(search || activity || plan || businessTypeFilter || payment || accountStatus || subscriptionStatus) && (
                   <button
                     className="button secondary small"
                     onClick={() => {
                       setSearch("");
                       setActivity("");
                       setPlan("");
+                      setBusinessTypeFilter("");
                       setPayment("");
                       setAccountStatus("");
+                      setSubscriptionStatus("");
                       setPage(1);
                     }}
                   >
@@ -1968,6 +2109,7 @@ function App() {
                 onCreateCompany={() => setCreatingCompany(true)}
                 onExport={exportCompanies}
                 exporting={exporting}
+                canCreateCompany={can("companies:write")}
               />
               {pagination?.pages > 1 && (
                 <div className="pagination">
@@ -2011,6 +2153,8 @@ function App() {
           onAccountAction={(company, action) =>
             setCompanyAction({ company, action })
           }
+          canEditSubscription={can("subscriptions:write")}
+          canManageBusiness={can("companies:write")}
         />
       )}
       {editingPlan && (
@@ -2036,6 +2180,9 @@ function App() {
           onClose={() => setCreatingCompany(false)}
           onCreated={handleCompanyCreated}
         />
+      )}
+      {!can("subscriptions:read") && view === "subscriptions" && (
+        <div className="empty-state">You do not have permission to view subscriptions.</div>
       )}
     </div>
   );
