@@ -11,6 +11,10 @@ export const ADMIN_ROLE_DETAILS = {
     description: "Manage campaigns, leads, follow-ups, and customer conversions.",
     permissions: ["Dashboard", "Customer records", "Campaigns", "Follow-ups", "Announcements", "Reports"],
   },
+  "Affiliate Marketer": {
+    description: "Track assigned referrals and view commission performance.",
+    permissions: ["Dashboard", "Affiliate referrals and commissions"],
+  },
   "Sales Executive": {
     description: "Work with customer accounts, subscriptions, and assigned follow-ups.",
     permissions: ["Dashboard", "Customer records", "Subscriptions", "Payment records", "Follow-ups"],

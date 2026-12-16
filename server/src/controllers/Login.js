@@ -3,11 +3,16 @@ import Staff from "../models/Staff.js";
 import Shop from "../models/Shop.js";
 import { verifyPassword } from "../utils/password.js";
 import { signAccessToken } from "../utils/tokens.js";
+import {
+  findActiveAffiliateByReferralCode,
+  normalizeAffiliateReferralCode,
+} from "../services/affiliateReferralService.js";
 
 const isEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
 export async function login(req, res, next) {
-  const { email, phone, password } = req.body ?? {};
+  const { email, phone, password, referralCode: submittedReferralCode } = req.body ?? {};
+  const referralCode = normalizeAffiliateReferralCode(submittedReferralCode);
   const hasEmail = email !== undefined;
   const hasPhone = phone !== undefined;
 
@@ -15,6 +20,8 @@ export async function login(req, res, next) {
     hasEmail === hasPhone ||
     (hasEmail && (typeof email !== "string" || !isEmail(email.trim()))) ||
     (hasPhone && (typeof phone !== "string" || !phone.trim())) ||
+    (submittedReferralCode !== undefined &&
+      (typeof submittedReferralCode !== "string" || submittedReferralCode.length > 32)) ||
     typeof password !== "string" ||
     !password
   ) {
@@ -36,6 +43,23 @@ export async function login(req, res, next) {
         success: false,
         message: "This user account is blocked. Contact support for assistance.",
       });
+    }
+
+    if (referralCode && !user.referredByAffiliate) {
+      const affiliate = await findActiveAffiliateByReferralCode(referralCode);
+      if (!affiliate) {
+        return res.status(400).json({ message: "This affiliate referral code is invalid or inactive." });
+      }
+      await User.updateOne(
+        { _id: user._id, referredByAffiliate: null },
+        {
+          $set: {
+            referredByAffiliate: affiliate._id,
+            referralCode,
+            referredAt: new Date(),
+          },
+        },
+      );
     }
 
     const memberships = await Staff.find({ user: user._id, active: true })

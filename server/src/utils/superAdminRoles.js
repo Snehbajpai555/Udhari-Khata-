@@ -2,6 +2,7 @@ export const SUPER_ADMIN_ROLES = [
   "Super Admin",
   "Finance Manager",
   "Marketing Manager",
+  "Affiliate Marketer",
   "Sales Executive",
   "Customer Relationship Manager",
   "Support Executive",
@@ -26,6 +27,10 @@ const ROLE_PERMISSIONS = {
     "followups:read", "followups:write",
     "reports:read",
     "announcements:read", "announcements:write",
+  ],
+  "Affiliate Marketer": [
+    "dashboard:read",
+    "affiliate:read",
   ],
   "Sales Executive": [
     "dashboard:read",

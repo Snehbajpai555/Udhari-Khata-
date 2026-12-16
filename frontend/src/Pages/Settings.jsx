@@ -15,13 +15,23 @@ export default function Settings() {
   const [toast, setToast] = useState('')
 
   const setSavedProfile = (shop) => {
+    const legacyOpeningCashPaise = shop.openingBalancePaise ||
+      Math.round(Number(shop.openingInvestment || 0) * 100)
+    const openingCashValue = shop.openingCashPaise || 0
+    const openingBankValue = shop.openingBankPaise || 0
+    const hasSplitOpeningBalance =
+      (shop.openingCashPaise !== undefined || shop.openingBankPaise !== undefined) &&
+      (openingCashValue > 0 || openingBankValue > 0 || legacyOpeningCashPaise === 0)
+    const openingCashPaise = hasSplitOpeningBalance ? openingCashValue : legacyOpeningCashPaise
+    const openingBankPaise = hasSplitOpeningBalance ? openingBankValue : 0
     setProfile({
       name: shop.name || '',
       businessType: shop.businessType || 'retailer',
       phone: shop.phone || '',
       email: shop.email || '',
       address: shop.address || '',
-      openingBalance: ((shop.openingBalancePaise || 0) / 100).toFixed(2),
+      openingCash: (openingCashPaise / 100).toFixed(2),
+      openingBank: (openingBankPaise / 100).toFixed(2),
     })
   }
 
@@ -49,11 +59,17 @@ export default function Settings() {
 
   const save = async (event) => {
     event.preventDefault()
-    const openingBalancePaise = Math.round(Number(profile.openingBalance) * 100)
-    if (!Number.isFinite(Number(profile.openingBalance)) ||
-      Number(profile.openingBalance) < 0 ||
+    const openingCash = Number(profile.openingCash)
+    const openingBank = Number(profile.openingBank)
+    const openingCashPaise = Math.round(openingCash * 100)
+    const openingBankPaise = Math.round(openingBank * 100)
+    const openingBalancePaise = openingCashPaise + openingBankPaise
+    if (!Number.isFinite(openingCash) || openingCash < 0 ||
+      !Number.isFinite(openingBank) || openingBank < 0 ||
+      !Number.isSafeInteger(openingCashPaise) ||
+      !Number.isSafeInteger(openingBankPaise) ||
       !Number.isSafeInteger(openingBalancePaise)) {
-      setToast('Enter a valid opening investment amount.')
+      setToast('Enter valid non-negative opening cash and bank balances.')
       return
     }
     setSaving(true)
@@ -65,15 +81,13 @@ export default function Settings() {
         email: profile.email,
         address: profile.address,
       }
-      const result = await apiPatch('/api/shops/current', { ...shopDetails, openingBalancePaise })
-      setProfile({
-        name: result.data.name,
-        businessType: result.data.businessType,
-        phone: result.data.phone || '',
-        email: result.data.email || '',
-        address: result.data.address || '',
-        openingBalance: ((result.data.openingBalancePaise || 0) / 100).toFixed(2),
+      const result = await apiPatch('/api/shops/current', {
+        ...shopDetails,
+        openingCashPaise,
+        openingBankPaise,
+        openingBalancePaise,
       })
+      setSavedProfile(result.data)
       updateShop(result.data)
       setToast('Shop information saved.')
     } catch (error) {
@@ -82,6 +96,10 @@ export default function Settings() {
       setSaving(false)
     }
   }
+
+  const openingTotalPaise = Math.round(
+    (Number(profile?.openingCash || 0) + Number(profile?.openingBank || 0)) * 100,
+  )
 
   return (
     <AppLayout title="Settings" subtitle="Manage your shop profile">
@@ -100,7 +118,11 @@ export default function Settings() {
             <label className="text-sm font-semibold text-slate-700">Business type<select value={profile.businessType} onChange={(event) => setProfile({ ...profile, businessType: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal">{businessTypes.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}</select><span className="mt-1 block text-xs font-normal text-slate-500">Main feature: {getBusinessFeatures(profile.businessType).mainFeature}. Changing this updates the business tools and inventory options shown in the app. Existing records are preserved if you switch types.</span></label>
             <label className="text-sm font-semibold text-slate-700">Business phone<input type="tel" maxLength="20" value={profile.phone} onChange={(event) => setProfile({ ...profile, phone: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
             <label className="text-sm font-semibold text-slate-700">Business email<input type="email" value={profile.email} onChange={(event) => setProfile({ ...profile, email: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
-            <label className="text-sm font-semibold text-slate-700">Opening investment (₹)<input required type="number" min="0" step="0.01" value={profile.openingBalance} onChange={(event) => setProfile({ ...profile, openingBalance: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /><span className="mt-1 block text-xs font-normal text-slate-500">Starting cash in the business. It is added to actual cashbook receipts and reduced by payments and expenses.</span></label>
+            <div className="sm:col-span-2 grid gap-4 sm:grid-cols-2">
+              <label className="text-sm font-semibold text-slate-700">Opening Cash (₹)<input required type="number" min="0" step="0.01" value={profile.openingCash} onChange={(event) => setProfile({ ...profile, openingCash: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+              <label className="text-sm font-semibold text-slate-700">Opening Bank Balance (₹)<input required type="number" min="0" step="0.01" value={profile.openingBank} onChange={(event) => setProfile({ ...profile, openingBank: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+              <p className="sm:col-span-2 rounded-lg bg-slate-50 px-3 py-2.5 text-sm font-bold text-[#172B4D]">Total Opening Investment: ₹ {(openingTotalPaise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}<span className="mt-1 block text-xs font-normal text-slate-500">Opening cash and bank balances are combined in the cashbook starting balance.</span></p>
+            </div>
             <label className="sm:col-span-2 text-sm font-semibold text-slate-700">Business address<textarea rows="3" maxLength="300" value={profile.address} onChange={(event) => setProfile({ ...profile, address: event.target.value })} className="mt-1.5 w-full resize-none rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
           </div>
           <div className="mt-6 flex justify-end"><button type="submit" disabled={saving} className="rounded-lg bg-[#172B4D] px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50">{saving ? 'Saving…' : 'Save shop details'}</button></div>

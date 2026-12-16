@@ -4,6 +4,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import AuthLayout from './AuthLayout.jsx'
 import { login } from '../api/auth.js'
 import { useAuth } from '../contexts/auth-context.js'
+import { clearAffiliateReferralCode, getAffiliateReferralCode } from '../utils/referralAttribution.js'
 
 const Login = () => {
   const navigate = useNavigate()
@@ -19,13 +20,17 @@ const Login = () => {
     const formData = new FormData(event.currentTarget)
     const identity = String(formData.get('identity') || '').trim()
     const password = String(formData.get('password') || '')
-    const credentials = identity.includes('@')
-      ? { email: identity, password }
-      : { phone: identity, password }
+    const referralCode = getAffiliateReferralCode()
+    const credentials = {
+      ...(identity.includes('@') ? { email: identity } : { phone: identity }),
+      password,
+      ...(referralCode ? { referralCode } : {}),
+    }
 
     try {
       const result = await login(credentials)
       setAuthenticatedSession(result)
+      clearAffiliateReferralCode()
       navigate('/dashboard', { replace: true })
     } catch (error) {
       setMessage(error.message)

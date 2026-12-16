@@ -79,7 +79,7 @@ const ActivitySparkline = ({ data, color, label }) => {
   )
 }
 
-const DashboardMetric = ({ label, value, icon: Icon, tone, chartData, chartLabel, loading, chartError }) => {
+const DashboardMetric = ({ label, value, icon: Icon, tone, chartData, chartLabel, loading, chartError, detail }) => {
   const tones = {
     teal: 'bg-[#E8F7F4] text-[#118878]',
     navy: 'bg-[#EDF2F8] text-[#203A5F]',
@@ -105,6 +105,7 @@ const DashboardMetric = ({ label, value, icon: Icon, tone, chartData, chartLabel
         <div className="min-w-0">
           <p className="truncate text-xs font-semibold text-slate-500 sm:text-sm">{label}</p>
           <p className="mt-1 truncate text-xl font-extrabold tracking-tight text-[#172B4D] sm:text-2xl">{value}</p>
+          {detail && <p className="mt-1 truncate text-[10px] font-medium text-slate-400">{detail}</p>}
         </div>
         <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${tones[tone]}`}>
           <Icon size={19} strokeWidth={2} />
@@ -483,7 +484,7 @@ export const Dashboard = () => {
             <DashboardMetric label="Gross Profit" value={loading ? '…' : summary ? money(summary.grossProfitPaise) : '—'} icon={TrendingUp} tone="teal" chartData={sparklineFor('grossProfitPaise')} chartLabel="Daily gross profit · 7 days" loading={metricLoading} chartError={sparklineError} />
             <DashboardMetric label="Total Receivable" value={loading ? '…' : summary ? money(summary.customerOutstandingPaise) : '—'} icon={WalletCards} tone="violet" chartData={sparklineFor('receivedPaise')} chartLabel="Money received · 7 days" loading={metricLoading} chartError={sparklineError} />
             <DashboardMetric label="Total Payable" value={loading ? '…' : summary ? money(summary.supplierOutstandingPaise) : '—'} icon={CircleAlert} tone="rose" chartData={sparklineFor('paidToSuppliersPaise')} chartLabel="Paid to suppliers · 7 days" loading={metricLoading} chartError={sparklineError} />
-            <DashboardMetric label="Cash Balance" value={loading ? '…' : financialPosition ? money(financialPosition.cashbookBalancePaise) : '—'} icon={Landmark} tone="cyan" chartData={cashBalanceTrend} chartLabel="Cash balance · 7 days" loading={metricLoading} chartError={sparklineError || (!financialPosition ? 'Balance unavailable' : '')} />
+            <DashboardMetric label="Cash Balance" value={loading ? '…' : financialPosition ? money(financialPosition.cashbookBalancePaise) : '—'} icon={Landmark} tone="cyan" chartData={cashBalanceTrend} chartLabel="Cash balance · 7 days" loading={metricLoading} chartError={sparklineError || (!financialPosition ? 'Balance unavailable' : '')} detail={financialPosition ? `Total opening investment: ${money(financialPosition.openingInvestmentPaise || 0)}` : ''} />
             <DashboardMetric label="Total Expenses" value={loading ? '…' : summary ? money(summary.expensesPaise) : '—'} icon={ArrowUpRight} tone="amber" chartData={sparklineFor('expensesPaise')} chartLabel="Daily expenses · 7 days" loading={metricLoading} chartError={sparklineError} />
             <DashboardMetric label="Net Profit" value={loading ? '…' : summary ? money(summary.netProfitPaise) : '—'} icon={ReceiptText} tone="navy" chartData={sparklineFor('netProfitPaise')} chartLabel="Daily net profit · 7 days" loading={metricLoading} chartError={sparklineError} />
           </div>

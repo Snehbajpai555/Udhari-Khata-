@@ -13,6 +13,7 @@ import SupportTicket from "../models/SupportTicket.js";
 import SuperAdminDepartment from "../models/SuperAdminDepartment.js";
 import SuperAdminFollowUp from "../models/SuperAdminFollowUp.js";
 import SuperAdminTeamMember from "../models/SuperAdminTeamMember.js";
+import AffiliateCommission from "../models/AffiliateCommission.js";
 import SubscriptionPlan from "../models/SubscriptionPlan.js";
 import SuperAdminAuditLog from "../models/SuperAdminAuditLog.js";
 import User from "../models/User.js";
@@ -20,6 +21,7 @@ import { BUSINESS_TYPES } from "../config/businessTypes.js";
 import { requireSuperAdmin, requireSuperAdminPermission, signSuperAdminToken } from "../middlewares/superAdminAuth.js";
 import { hashPassword, verifyPassword } from "../utils/password.js";
 import { hasSuperAdminPermission, permissionsForSuperAdminRole, SUPER_ADMIN_ROLES } from "../utils/superAdminRoles.js";
+import { calculateAffiliateCommission } from "../services/affiliateCommissionService.js";
 
 const router = express.Router();
 const INACTIVE_AFTER_DAYS = 60;
@@ -240,6 +242,8 @@ router.get("/me", async (req, res) => {
 });
 
 function serializeAdminTeamMember(member) {
+  const referralCode = member.referralCode || "";
+  const customerAppUrl = (process.env.FRONTEND_URL || "http://localhost:5173").replace(/\/+$/, "");
   return {
     id: String(member._id),
     name: member.name,
@@ -248,10 +252,46 @@ function serializeAdminTeamMember(member) {
     role: member.role,
     departmentId: member.departmentId?._id ? String(member.departmentId._id) : member.departmentId ? String(member.departmentId) : "",
     department: member.departmentId?.name || "",
+    referralCode,
+    referralUrl: referralCode ? `${customerAppUrl}/signup?ref=${encodeURIComponent(referralCode)}` : "",
+    commissionType: member.commissionType || "percentage",
+    commissionRateBps: member.commissionRateBps || 0,
+    commissionAmountPaise: member.commissionAmountPaise || 0,
     active: member.active,
     lastLoginAt: member.lastLoginAt,
     createdAt: member.createdAt,
   };
+}
+
+async function ensureAffiliateDepartment(createdByEmail) {
+  try {
+    return await SuperAdminDepartment.findOneAndUpdate(
+      { nameKey: "affiliate marketing" },
+      {
+        $set: { active: true },
+        $setOnInsert: {
+          name: "Affiliate Marketing",
+          nameKey: "affiliate marketing",
+          description: "Affiliate referrals and commission management.",
+          createdByEmail,
+        },
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true },
+    );
+  } catch (error) {
+    if (error?.code !== 11000) throw error;
+    const department = await SuperAdminDepartment.findOne({ nameKey: "affiliate marketing" });
+    if (!department) throw error;
+    return department;
+  }
+}
+
+async function generateAffiliateReferralCode() {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const code = `UK-${randomBytes(6).toString("hex").toUpperCase()}`;
+    if (!await SuperAdminTeamMember.exists({ referralCode: code })) return code;
+  }
+  throw new Error("Could not generate a unique affiliate referral code.");
 }
 
 function serializeDepartment(department) {
@@ -289,7 +329,13 @@ router.post("/team", requireSuperAdminPermission("team:write"), async (req, res,
     return res.status(400).json({ success: false, message: "Enter a valid name, email, password, and admin role." });
   }
   try {
-    if (parsed.data.departmentId) {
+    let departmentId = parsed.data.departmentId || null;
+    let referralCode;
+    if (parsed.data.role === "Affiliate Marketer") {
+      const department = await ensureAffiliateDepartment(auditActor(req));
+      departmentId = department._id;
+      referralCode = await generateAffiliateReferralCode();
+    } else if (departmentId) {
       const department = await SuperAdminDepartment.findOne({ _id: parsed.data.departmentId, active: true }).lean();
       if (!department) return res.status(400).json({ success: false, message: "Choose an active department." });
     }
@@ -297,7 +343,8 @@ router.post("/team", requireSuperAdminPermission("team:write"), async (req, res,
       ...parsed.data,
       email: parsed.data.email.toLowerCase(),
       password: await hashPassword(parsed.data.password),
-      departmentId: parsed.data.departmentId || null,
+      departmentId,
+      ...(referralCode ? { referralCode } : {}),
       createdByEmail: auditActor(req),
     });
     await member.populate("departmentId", "name");
@@ -341,10 +388,28 @@ router.patch("/team/:id", requireSuperAdminPermission("team:write"), async (req,
     const member = await SuperAdminTeamMember.findById(req.params.id).select("+password");
     if (!member) return res.status(404).json({ success: false, message: "Admin team member not found." });
     const before = serializeAdminTeamMember(member);
+    const nextRole = parsed.data.role || member.role;
+    if (member.role === "Affiliate Marketer" && nextRole !== "Affiliate Marketer") {
+      const hasReferrals = await User.exists({ referredByAffiliate: member._id });
+      const hasCommissions = await AffiliateCommission.exists({ affiliate: member._id });
+      if (hasReferrals || hasCommissions) {
+        return res.status(409).json({
+          success: false,
+          message: "An affiliate with referral history cannot be changed to another role. Deactivate the member instead.",
+        });
+      }
+      member.referralCode = undefined;
+    }
     if (parsed.data.name !== undefined) member.name = parsed.data.name;
     if (parsed.data.email !== undefined) member.email = parsed.data.email.toLowerCase();
     if (parsed.data.phone !== undefined) member.phone = parsed.data.phone;
-    if (parsed.data.departmentId !== undefined) member.departmentId = parsed.data.departmentId || null;
+    if (nextRole === "Affiliate Marketer") {
+      const department = await ensureAffiliateDepartment(auditActor(req));
+      member.departmentId = department._id;
+      if (!member.referralCode) member.referralCode = await generateAffiliateReferralCode();
+    } else if (parsed.data.departmentId !== undefined) {
+      member.departmentId = parsed.data.departmentId || null;
+    }
     if (parsed.data.role !== undefined) member.role = parsed.data.role;
     if (parsed.data.active !== undefined) member.active = parsed.data.active;
     if (parsed.data.password !== undefined) member.password = await hashPassword(parsed.data.password);
@@ -419,6 +484,276 @@ router.patch("/departments/:id", requireSuperAdminPermission("team:write"), asyn
       active: department.active,
     });
     return res.json({ success: true, data: serializeDepartment(department) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/affiliates", requireSuperAdminPermission("affiliate:read"), async (req, res, next) => {
+  try {
+    const filter = { role: "Affiliate Marketer" };
+    if (req.superAdminRole === "Affiliate Marketer") {
+      filter._id = req.superAdminId;
+    }
+    const members = await SuperAdminTeamMember.find(filter)
+      .populate("departmentId", "name")
+      .sort({ createdAt: -1, _id: -1 })
+      .lean();
+    const ids = members.map((member) => member._id);
+    const [referralStats, commissionStats] = ids.length
+      ? await Promise.all([
+        User.aggregate([
+          { $match: { referredByAffiliate: { $in: ids } } },
+          {
+            $group: {
+              _id: "$referredByAffiliate",
+              total: { $sum: 1 },
+              active: {
+                $sum: {
+                  $cond: [{ $eq: [{ $ifNull: ["$accountStatus", "Active"] }, "Active"] }, 1, 0],
+                },
+              },
+            },
+          },
+        ]),
+        AffiliateCommission.aggregate([
+          { $match: { affiliate: { $in: ids } } },
+          {
+            $group: {
+              _id: "$affiliate",
+              earnedPaise: { $sum: "$amountPaise" },
+              pendingPaise: { $sum: { $cond: [{ $eq: ["$status", "Pending"] }, "$amountPaise", 0] } },
+              paidPaise: { $sum: { $cond: [{ $eq: ["$status", "Paid"] }, "$amountPaise", 0] } },
+              commissionCount: { $sum: 1 },
+            },
+          },
+        ]),
+      ])
+      : [[], []];
+    const referralsByAffiliate = new Map(referralStats.map((item) => [String(item._id), item]));
+    const commissionsByAffiliate = new Map(commissionStats.map((item) => [String(item._id), item]));
+    const data = members.map((member) => {
+      const referral = referralsByAffiliate.get(String(member._id));
+      const commissions = commissionsByAffiliate.get(String(member._id));
+      return {
+        ...serializeAdminTeamMember(member),
+        referredCustomers: referral?.total || 0,
+        activeCustomers: referral?.active || 0,
+        inactiveCustomers: (referral?.total || 0) - (referral?.active || 0),
+        totalCommissionPaise: commissions?.earnedPaise || 0,
+        pendingCommissionPaise: commissions?.pendingPaise || 0,
+        paidCommissionPaise: commissions?.paidPaise || 0,
+        commissionCount: commissions?.commissionCount || 0,
+      };
+    });
+    const totals = data.reduce((result, affiliate) => ({
+      affiliates: result.affiliates + 1,
+      activeAffiliates: result.activeAffiliates + (affiliate.active ? 1 : 0),
+      referredCustomers: result.referredCustomers + affiliate.referredCustomers,
+      activeCustomers: result.activeCustomers + affiliate.activeCustomers,
+      inactiveCustomers: result.inactiveCustomers + affiliate.inactiveCustomers,
+      totalCommissionPaise: result.totalCommissionPaise + affiliate.totalCommissionPaise,
+      pendingCommissionPaise: result.pendingCommissionPaise + affiliate.pendingCommissionPaise,
+      paidCommissionPaise: result.paidCommissionPaise + affiliate.paidCommissionPaise,
+    }), {
+      affiliates: 0,
+      activeAffiliates: 0,
+      referredCustomers: 0,
+      activeCustomers: 0,
+      inactiveCustomers: 0,
+      totalCommissionPaise: 0,
+      pendingCommissionPaise: 0,
+      paidCommissionPaise: 0,
+    });
+    return res.json({ success: true, data, totals });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.get("/affiliates/:id/history", requireSuperAdminPermission("affiliate:read"), async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid affiliate." });
+  }
+  const parsed = z.object({
+    type: z.enum(["referrals", "commissions"]),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ success: false, message: "Invalid affiliate history filters." });
+  if (req.superAdminRole === "Affiliate Marketer" && req.superAdminId !== req.params.id) {
+    return res.status(403).json({ success: false, message: "You can only view your own affiliate history." });
+  }
+  try {
+    const affiliate = await SuperAdminTeamMember.findOne({
+      _id: req.params.id,
+      role: "Affiliate Marketer",
+    }).select("_id");
+    if (!affiliate) return res.status(404).json({ success: false, message: "Affiliate member not found." });
+    const { type, page, limit } = parsed.data;
+    if (type === "referrals") {
+      const filter = { referredByAffiliate: affiliate._id };
+      const [users, total] = await Promise.all([
+        User.find(filter)
+          .select("name businessName email accountStatus createdAt referredAt referralCode")
+          .sort({ referredAt: -1, _id: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .lean(),
+        User.countDocuments(filter),
+      ]);
+      return res.json({
+        success: true,
+        data: users.map((user) => ({
+          id: String(user._id),
+          name: user.name,
+          businessName: user.businessName,
+          email: user.email,
+          status: (user.accountStatus || "Active") === "Active" ? "Active" : "Inactive",
+          registeredAt: user.createdAt,
+          referredAt: user.referredAt,
+          referralCode: user.referralCode,
+        })),
+        pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+      });
+    }
+    const filter = { affiliate: affiliate._id };
+    const [commissions, total] = await Promise.all([
+      AffiliateCommission.find(filter)
+        .populate("referredUser", "name businessName email")
+        .populate("platformPayment", "transactionId amountPaise status paidAt")
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      AffiliateCommission.countDocuments(filter),
+    ]);
+    return res.json({
+      success: true,
+      data: commissions.map((commission) => ({
+        id: String(commission._id),
+        amountPaise: commission.amountPaise,
+        paymentAmountPaise: commission.paymentAmountPaise,
+        commissionType: commission.commissionType,
+        commissionRateBps: commission.commissionRateBps,
+        commissionAmountPaise: commission.commissionAmountPaise,
+        status: commission.status,
+        paidAt: commission.paidAt,
+        payoutReference: commission.payoutReference,
+        createdAt: commission.createdAt,
+        customer: commission.referredUser ? {
+          name: commission.referredUser.name,
+          businessName: commission.referredUser.businessName,
+          email: commission.referredUser.email,
+        } : null,
+        payment: commission.platformPayment ? {
+          transactionId: commission.platformPayment.transactionId,
+          amountPaise: commission.platformPayment.amountPaise,
+          status: commission.platformPayment.status,
+          paidAt: commission.platformPayment.paidAt,
+        } : null,
+      })),
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.patch("/affiliates/:id", requireSuperAdminPermission("affiliate:write"), async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid affiliate." });
+  }
+  const parsed = z.object({
+    active: z.boolean().optional(),
+    commissionType: z.enum(["percentage", "fixed"]).optional(),
+    commissionRateBps: z.number().int().min(0).max(10000).optional(),
+    commissionAmountPaise: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  }).strict().refine((value) => Object.keys(value).length > 0).safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: "Submit a valid affiliate status or commission change." });
+  }
+  const hasCommissionChange = parsed.data.commissionType !== undefined;
+  if (hasCommissionChange &&
+    ((parsed.data.commissionType === "percentage" && parsed.data.commissionRateBps === undefined) ||
+      (parsed.data.commissionType === "fixed" && parsed.data.commissionAmountPaise === undefined))) {
+    return res.status(400).json({ success: false, message: "Enter the commission rate or fixed commission amount." });
+  }
+  if (!hasCommissionChange &&
+    (parsed.data.commissionRateBps !== undefined || parsed.data.commissionAmountPaise !== undefined)) {
+    return res.status(400).json({ success: false, message: "Select a commission type when changing the commission rate." });
+  }
+  try {
+    const affiliate = await SuperAdminTeamMember.findOne({
+      _id: req.params.id,
+      role: "Affiliate Marketer",
+    }).populate("departmentId", "name");
+    if (!affiliate) return res.status(404).json({ success: false, message: "Affiliate member not found." });
+    const before = serializeAdminTeamMember(affiliate);
+    if (parsed.data.active !== undefined) affiliate.active = parsed.data.active;
+    if (hasCommissionChange) {
+      affiliate.commissionType = parsed.data.commissionType;
+      affiliate.commissionRateBps = parsed.data.commissionType === "percentage"
+        ? parsed.data.commissionRateBps
+        : 0;
+      affiliate.commissionAmountPaise = parsed.data.commissionType === "fixed"
+        ? parsed.data.commissionAmountPaise
+        : 0;
+    }
+    await affiliate.save();
+    await appendAdminActivity(req, "affiliate.updated", "affiliate", affiliate._id, {
+      before,
+      after: serializeAdminTeamMember(affiliate),
+    });
+    return res.json({ success: true, data: serializeAdminTeamMember(affiliate) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+router.patch("/affiliate-commissions/:id", requireSuperAdminPermission("affiliate:write"), async (req, res, next) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid affiliate commission." });
+  }
+  const parsed = z.object({
+    status: z.enum(["Pending", "Paid"]).optional(),
+    payoutReference: z.string().trim().max(120).optional(),
+  }).strict().refine((value) => Object.keys(value).length > 0).safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ success: false, message: "Submit a valid commission status or payout reference." });
+  }
+  try {
+    const commission = await AffiliateCommission.findById(req.params.id);
+    if (!commission) return res.status(404).json({ success: false, message: "Affiliate commission not found." });
+    const before = {
+      status: commission.status,
+      paidAt: commission.paidAt,
+      payoutReference: commission.payoutReference,
+    };
+    if (parsed.data.status !== undefined) {
+      commission.status = parsed.data.status;
+      commission.paidAt = parsed.data.status === "Paid" ? (commission.paidAt || new Date()) : null;
+      if (parsed.data.status === "Pending") commission.payoutReference = "";
+    }
+    if (parsed.data.payoutReference !== undefined) commission.payoutReference = parsed.data.payoutReference;
+    await commission.save();
+    await appendAdminActivity(req, "affiliate-commission.updated", "affiliate-commission", commission._id, {
+      before,
+      after: {
+        status: commission.status,
+        paidAt: commission.paidAt,
+        payoutReference: commission.payoutReference,
+      },
+    });
+    return res.json({
+      success: true,
+      data: {
+        id: String(commission._id),
+        status: commission.status,
+        paidAt: commission.paidAt,
+        payoutReference: commission.payoutReference,
+      },
+    });
   } catch (error) {
     return next(error);
   }
@@ -1659,6 +1994,32 @@ router.post("/payments", requireSuperAdminPermission("payments:write"), async (r
       if (payment.status === "Successful") {
         shop.paymentStatus = "Paid";
         await shop.save({ session });
+        if (user.referredByAffiliate) {
+          const affiliate = await SuperAdminTeamMember.findOne({
+            _id: user.referredByAffiliate,
+            role: "Affiliate Marketer",
+          }).session(session);
+          if (affiliate) {
+            const commissionPaise = calculateAffiliateCommission(payment.amountPaise, affiliate);
+            if (commissionPaise > 0) {
+              await AffiliateCommission.create([{
+                affiliate: affiliate._id,
+                referredUser: user._id,
+                platformPayment: payment._id,
+                amountPaise: commissionPaise,
+                paymentAmountPaise: payment.amountPaise,
+                commissionType: affiliate.commissionType,
+                commissionRateBps: affiliate.commissionType === "percentage"
+                  ? affiliate.commissionRateBps
+                  : null,
+                commissionAmountPaise: affiliate.commissionType === "fixed"
+                  ? affiliate.commissionAmountPaise
+                  : null,
+                createdByEmail: auditActor(req),
+              }], { session });
+            }
+          }
+        }
       }
       await AdminActivityLog.create([{
         actorId: req.superAdminId || null,

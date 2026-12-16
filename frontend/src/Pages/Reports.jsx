@@ -335,7 +335,7 @@ export default function Reports() {
         ['Total liabilities', money(balanceSheet.totalLiabilitiesPaise)],
         ['Owner equity', money(balanceSheet.ownerEquityPaise)],
         ['Total liabilities and equity', money(balanceSheet.totalLiabilitiesAndEquityPaise)],
-        ['Opening investment', money(balanceSheet.openingInvestmentPaise)],
+        ['Total opening investment', money(balanceSheet.openingInvestmentPaise)],
         ['All-time net cash movement', money(balanceSheet.cashMovementPaise)],
       ] : [],
       'Customer outstanding': [['Total customer outstanding', money(summary.customerOutstandingPaise)]],
@@ -608,7 +608,7 @@ export default function Reports() {
               {showCashBalanceFormula && balanceSheet && <section className="rounded-xl border border-slate-200 bg-white p-5">
                 <h3 className="font-bold text-[#172B4D]">Cashbook balance calculation</h3>
                 <div className="mt-3 grid gap-3 text-sm sm:grid-cols-3">
-                  <p className="rounded-lg bg-slate-50 p-3"><span className="block text-slate-500">Opening investment</span><strong className="mt-1 block text-[#172B4D]">{money(balanceSheet.openingInvestmentPaise)}</strong></p>
+                  <p className="rounded-lg bg-slate-50 p-3"><span className="block text-slate-500">Total opening investment</span><strong className="mt-1 block text-[#172B4D]">{money(balanceSheet.openingInvestmentPaise)}</strong></p>
                   <p className="rounded-lg bg-slate-50 p-3"><span className="block text-slate-500">All-time net cash movement</span><strong className="mt-1 block text-[#172B4D]">{balanceSheet.cashMovementPaise < 0 ? '− ' : '+ '}{money(Math.abs(balanceSheet.cashMovementPaise))}</strong></p>
                   <p className="rounded-lg bg-slate-50 p-3"><span className="block text-slate-500">Current cashbook balance</span><strong className="mt-1 block text-[#172B4D]">{money(balanceSheet.cashbookBalancePaise)}</strong></p>
                 </div>

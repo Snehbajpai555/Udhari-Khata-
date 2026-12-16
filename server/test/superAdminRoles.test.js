@@ -19,5 +19,8 @@ test("department roles receive appropriate restricted permissions", () => {
   assert.equal(hasSuperAdminPermission("Customer Relationship Manager", "support:write"), true);
   assert.equal(hasSuperAdminPermission("Support Executive", "support:write"), true);
   assert.equal(hasSuperAdminPermission("Support Executive", "team:read"), false);
+  assert.equal(hasSuperAdminPermission("Affiliate Marketer", "affiliate:read"), true);
+  assert.equal(hasSuperAdminPermission("Affiliate Marketer", "affiliate:write"), false);
+  assert.equal(hasSuperAdminPermission("Affiliate Marketer", "team:read"), false);
   assert.deepEqual(permissionsForSuperAdminRole("Unknown"), []);
 });

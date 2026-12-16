@@ -17,6 +17,7 @@ import {
   Crown,
   CreditCard,
   Filter,
+  Gift,
   Headset,
   History,
   LayoutDashboard,
@@ -38,6 +39,7 @@ import { apiRequest, formatDate } from "./api.js";
 import UsersDirectory from "./Users.jsx";
 import UserAccounts from "./UserAccounts.jsx";
 import TeamManagement from "./TeamManagement.jsx";
+import AffiliateManagement from "./AffiliateManagement.jsx";
 import Payments from "./Payments.jsx";
 import SupportTickets from "./SupportTickets.jsx";
 import Reports from "./Reports.jsx";
@@ -1770,6 +1772,7 @@ function App() {
     { id: "subscriptions", label: "Subscriptions", icon: CreditCard, permission: "subscriptions:read" },
     { id: "plans", label: "Plan catalog", icon: CreditCard, permission: "plans:read" },
     { id: "payments", label: "Payments", icon: Wallet, permission: "payments:read" },
+    { id: "affiliates", label: "Affiliates", icon: Gift, permission: "affiliate:read" },
     { id: "support", label: "Support", icon: Headset, permission: "support:read" },
     { id: "reports", label: "Reports", icon: BarChart3, permission: "reports:read" },
     { id: "announcements", label: "Notifications", icon: BellRing, permission: "announcements:read" },
@@ -1917,7 +1920,9 @@ function App() {
           ) : view === "accounts" ? (
             <UserAccounts token={token} canManage={can("users:write")} />
           ) : view === "team" ? (
-            <TeamManagement token={token} canManage={can("team:write")} />
+            <TeamManagement token={token} canManage={can("team:write")} onOpenAffiliates={() => navTo("affiliates")} />
+          ) : view === "affiliates" ? (
+            <AffiliateManagement token={token} canManage={can("affiliate:write")} />
           ) : view === "payments" ? (
             <Payments token={token} canRecord={can("payments:write")} />
           ) : view === "support" ? (

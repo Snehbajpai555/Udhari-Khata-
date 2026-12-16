@@ -5,6 +5,7 @@ import AuthLayout from './AuthLayout.jsx'
 import { signup } from '../api/auth.js'
 import { useAuth } from '../contexts/auth-context.js'
 import { businessTypes, getBusinessFeatures } from '../utils/businessTypes.js'
+import { clearAffiliateReferralCode, getAffiliateReferralCode } from '../utils/referralAttribution.js'
 
 const Signup = () => {
   const navigate = useNavigate()
@@ -12,11 +13,26 @@ const Signup = () => {
   const [message, setMessage] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [selectedBusinessType, setSelectedBusinessType] = useState('')
+  const [openingCash, setOpeningCash] = useState('0')
+  const [openingBank, setOpeningBank] = useState('0')
 
   const handleSubmit = async (event) => {
     event.preventDefault()
     setMessage('')
     setIsSubmitting(true)
+
+    const openingCashPaise = Math.round(Number(openingCash) * 100)
+    const openingBankPaise = Math.round(Number(openingBank) * 100)
+    const openingBalancePaise = openingCashPaise + openingBankPaise
+    if (!Number.isFinite(Number(openingCash)) || Number(openingCash) < 0 ||
+      !Number.isFinite(Number(openingBank)) || Number(openingBank) < 0 ||
+      !Number.isSafeInteger(openingCashPaise) ||
+      !Number.isSafeInteger(openingBankPaise) ||
+      !Number.isSafeInteger(openingBalancePaise)) {
+      setMessage('Enter valid non-negative opening cash and bank balances.')
+      setIsSubmitting(false)
+      return
+    }
 
     const formData = new FormData(event.currentTarget)
     const details = {
@@ -26,12 +42,16 @@ const Signup = () => {
       phone: String(formData.get('phone') || '').trim(),
       role: String(formData.get('businessType') || ''),
       password: String(formData.get('password') || ''),
-      openingBalancePaise: Math.round(Number(formData.get('openingInvestment') || 0) * 100),
+      openingCashPaise,
+      openingBankPaise,
+      openingBalancePaise,
     }
 
     try {
-      const result = await signup(details)
+      const referralCode = getAffiliateReferralCode()
+      const result = await signup(referralCode ? { ...details, referralCode } : details)
       setAuthenticatedSession(result)
+      clearAffiliateReferralCode()
       navigate('/dashboard', { replace: true })
     } catch (error) {
       setMessage(error.message)
@@ -122,20 +142,16 @@ const Signup = () => {
           {selectedBusinessType && <p className="mt-1.5 text-xs text-[#aaa6bb]">Main feature: {getBusinessFeatures(selectedBusinessType).mainFeature}</p>}
         </div>
 
-        <div>
-          <label htmlFor="signup-opening-investment" className="mb-2 block text-sm font-semibold text-[#e2dfeb]">
-            Opening investment (₹)
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label htmlFor="signup-opening-cash" className="block text-sm font-semibold text-[#e2dfeb]">
+            Opening Cash (₹)
+            <input id="signup-opening-cash" name="openingCash" type="number" min="0" step="0.01" required value={openingCash} onChange={(event) => setOpeningCash(event.target.value)} className="mt-2 w-full rounded-xl border border-[#3b3752] bg-[#201e36] px-4 py-3.5 text-sm text-white outline-none transition placeholder:text-[#aaa6bb] focus:border-[#8d7aff] focus:bg-[#24213e] focus:ring-4 focus:ring-[#7257ff]/20" />
           </label>
-          <input
-            id="signup-opening-investment"
-            name="openingInvestment"
-            type="number"
-            min="0"
-            step="0.01"
-            defaultValue="0"
-            className="w-full rounded-xl border border-[#3b3752] bg-[#201e36] px-4 py-3.5 text-sm text-white outline-none transition placeholder:text-[#aaa6bb] focus:border-[#8d7aff] focus:bg-[#24213e] focus:ring-4 focus:ring-[#7257ff]/20"
-          />
-          <p className="mt-1.5 text-xs text-[#aaa6bb]">Enter the money you are starting the business with. You can edit it later in shop settings.</p>
+          <label htmlFor="signup-opening-bank" className="block text-sm font-semibold text-[#e2dfeb]">
+            Opening Bank Balance (₹)
+            <input id="signup-opening-bank" name="openingBank" type="number" min="0" step="0.01" required value={openingBank} onChange={(event) => setOpeningBank(event.target.value)} className="mt-2 w-full rounded-xl border border-[#3b3752] bg-[#201e36] px-4 py-3.5 text-sm text-white outline-none transition placeholder:text-[#aaa6bb] focus:border-[#8d7aff] focus:bg-[#24213e] focus:ring-4 focus:ring-[#7257ff]/20" />
+          </label>
+          <p className="sm:col-span-2 rounded-xl border border-[#3b3752] bg-[#201e36] px-4 py-3 text-sm font-bold text-white">Total Opening Investment: ₹ {(Number(openingCash || 0) + Number(openingBank || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}<span className="mt-1 block text-xs font-normal text-[#aaa6bb]">You can edit these balances later in shop settings.</span></p>
         </div>
 
         <div>

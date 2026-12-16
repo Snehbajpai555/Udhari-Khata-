@@ -13,6 +13,8 @@ const shopSchema = new mongoose.Schema(
     phone: { type: String, trim: true, default: "" },
     email: { type: String, lowercase: true, trim: true, default: "" },
     address: { type: String, trim: true, default: "" },
+    openingCashPaise: { type: Number, min: 0, max: Number.MAX_SAFE_INTEGER, default: 0 },
+    openingBankPaise: { type: Number, min: 0, max: Number.MAX_SAFE_INTEGER, default: 0 },
     openingBalancePaise: { type: Number, min: 0, max: Number.MAX_SAFE_INTEGER, default: 0 },
     currency: { type: String, default: "INR" },
     lastLoginAt: { type: Date, default: null },

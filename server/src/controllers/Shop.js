@@ -34,13 +34,30 @@ export async function createShop(req, res, next) {
     phone,
     email,
     address,
-    openingBalancePaise = 0,
+    openingBalancePaise: legacyOpeningBalancePaise,
+    openingCashPaise: submittedOpeningCashPaise,
+    openingBankPaise: submittedOpeningBankPaise,
   } = req.body ?? {};
+  const hasSplitOpeningBalance = submittedOpeningCashPaise !== undefined ||
+    submittedOpeningBankPaise !== undefined;
+  const openingCashPaise = hasSplitOpeningBalance
+    ? submittedOpeningCashPaise ?? 0
+    : legacyOpeningBalancePaise ?? 0;
+  const openingBankPaise = hasSplitOpeningBalance ? submittedOpeningBankPaise ?? 0 : 0;
+  const openingBalancePaise = openingCashPaise + openingBankPaise;
   if (
     typeof name !== "string" ||
     !name.trim() ||
     typeof businessType !== "string" ||
     !BUSINESS_TYPES.includes(businessType) ||
+    (submittedOpeningCashPaise !== undefined &&
+      (!Number.isSafeInteger(submittedOpeningCashPaise) || submittedOpeningCashPaise < 0)) ||
+    (submittedOpeningBankPaise !== undefined &&
+      (!Number.isSafeInteger(submittedOpeningBankPaise) || submittedOpeningBankPaise < 0)) ||
+    (legacyOpeningBalancePaise !== undefined &&
+      (!Number.isSafeInteger(legacyOpeningBalancePaise) ||
+        legacyOpeningBalancePaise < 0 ||
+        (hasSplitOpeningBalance && legacyOpeningBalancePaise !== openingBalancePaise))) ||
     !Number.isSafeInteger(openingBalancePaise) ||
     openingBalancePaise < 0
   ) {
@@ -56,6 +73,8 @@ export async function createShop(req, res, next) {
       email: typeof email === "string" ? email.trim().toLowerCase() : "",
       address: typeof address === "string" ? address.trim() : "",
       openingBalancePaise,
+      openingCashPaise,
+      openingBankPaise,
       lastLoginAt: new Date(),
     });
     await Staff.create({

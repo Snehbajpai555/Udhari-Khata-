@@ -253,8 +253,8 @@ export default function Cashbook() {
         <PageHeader eyebrow="Money movement" title="Cashbook" description="Record customer receipts, supplier payments, and business expenses." actions={<button type="button" onClick={openEntry} className="inline-flex items-center gap-2 rounded-lg bg-[#172B4D] px-4 py-2.5 text-sm font-bold text-white"><Plus size={16} /> Add entry</button>} />
         <div className="flex w-fit rounded-lg border border-slate-200 bg-white p-1">{['Today', 'Week', 'Month'].map((item) => <button key={item} type="button" onClick={() => { setPeriod(item); setLoading(true); loadData(item) }} className={`rounded-md px-3 py-2 text-sm font-semibold ${period === item ? 'bg-[#E9F5F3] text-[#159A8A]' : 'text-slate-500'}`}>{item}</button>)}</div>
         <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <MetricCard label="Opening investment" value={money(summary.openingBalancePaise)} caption="Starting amount from shop settings" />
-          <MetricCard label="Current balance" value={money(summary.currentBalancePaise)} caption="Opening investment plus all-time cash movement" tone="teal" />
+          <MetricCard label="Total Opening Investment" value={money(summary.openingBalancePaise)} caption="Opening cash and bank balance from shop settings" />
+          <MetricCard label="Current balance" value={money(summary.currentBalancePaise)} caption="Total opening investment plus all-time cash movement" tone="teal" />
           <MetricCard label="Money received" value={money(summary.receivedPaise)} caption="Recorded inflows" icon={ArrowDownLeft} tone="teal" />
           <MetricCard label="Money paid" value={money(summary.paidPaise)} caption="Recorded outflows" icon={ArrowUpRight} tone="navy" />
         </section>

@@ -3,7 +3,8 @@ import TeamRoles from "./Pages/TeamRoles";
 import FollowUps from "./Pages/FollowUps";
 import AdminDashboard from "./Pages/AdminDashboard";
 import { MotionConfig } from "motion/react";
-import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from "react-router-dom";
+import { useEffect } from "react";
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useSearchParams } from "react-router-dom";
 import { AuthProvider } from "./contexts/AuthContext.jsx";
 import { useAuth } from "./contexts/auth-context.js";
 import Landing from "./Pages/Landing.jsx";
@@ -20,6 +21,18 @@ import Settings from "./Pages/Settings.jsx";
 import Plans from "./Pages/Plans.jsx";
 import AppLayout from "./Components/AppLayout.jsx";
 import { getBusinessFeatures } from "./utils/businessTypes.js";
+import { rememberAffiliateReferralCode } from "./utils/referralAttribution.js";
+
+function ReferralCodeCapture() {
+  const { search } = useLocation();
+
+  useEffect(() => {
+    const referralCode = new URLSearchParams(search).get("ref");
+    if (referralCode) rememberAffiliateReferralCode(referralCode);
+  }, [search]);
+
+  return null;
+}
 
 function InventoryRoute() {
   const { session } = useAuth();
@@ -82,6 +95,7 @@ function GuestRoute({ children }) {
 function App() {
   return (
     <BrowserRouter>
+      <ReferralCodeCapture />
       <AuthProvider>
         <MotionConfig reducedMotion="user">
           <Routes>

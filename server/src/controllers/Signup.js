@@ -3,6 +3,10 @@ import Shop from "../models/Shop.js";
 import Staff from "../models/Staff.js";
 import { hashPassword } from "../utils/password.js";
 import { signAccessToken } from "../utils/tokens.js";
+import {
+  findActiveAffiliateByReferralCode,
+  normalizeAffiliateReferralCode,
+} from "../services/affiliateReferralService.js";
 
 const isEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
@@ -14,8 +18,19 @@ export async function signup(req, res, next) {
     password,
     role,
     phone,
-    openingBalancePaise = 0,
+    openingBalancePaise: legacyOpeningBalancePaise,
+    openingCashPaise: submittedOpeningCashPaise,
+    openingBankPaise: submittedOpeningBankPaise,
+    referralCode: submittedReferralCode,
   } = req.body ?? {};
+  const referralCode = normalizeAffiliateReferralCode(submittedReferralCode);
+  const hasSplitOpeningBalance = submittedOpeningCashPaise !== undefined ||
+    submittedOpeningBankPaise !== undefined;
+  const openingCashPaise = hasSplitOpeningBalance
+    ? submittedOpeningCashPaise ?? 0
+    : legacyOpeningBalancePaise ?? 0;
+  const openingBankPaise = hasSplitOpeningBalance ? submittedOpeningBankPaise ?? 0 : 0;
+  const openingBalancePaise = openingCashPaise + openingBankPaise;
 
   if (
     typeof name !== "string" ||
@@ -30,6 +45,16 @@ export async function signup(req, res, next) {
     password.length < 8 ||
     typeof role !== "string" ||
     !User.schema.path("role").enumValues.includes(role) ||
+    (submittedReferralCode !== undefined &&
+      (typeof submittedReferralCode !== "string" || submittedReferralCode.length > 32)) ||
+    (submittedOpeningCashPaise !== undefined &&
+      (!Number.isSafeInteger(submittedOpeningCashPaise) || submittedOpeningCashPaise < 0)) ||
+    (submittedOpeningBankPaise !== undefined &&
+      (!Number.isSafeInteger(submittedOpeningBankPaise) || submittedOpeningBankPaise < 0)) ||
+    (legacyOpeningBalancePaise !== undefined &&
+      (!Number.isSafeInteger(legacyOpeningBalancePaise) ||
+        legacyOpeningBalancePaise < 0 ||
+        (hasSplitOpeningBalance && legacyOpeningBalancePaise !== openingBalancePaise))) ||
     !Number.isSafeInteger(openingBalancePaise) ||
     openingBalancePaise < 0
   ) {
@@ -52,6 +77,13 @@ export async function signup(req, res, next) {
       });
     }
 
+    const affiliate = referralCode
+      ? await findActiveAffiliateByReferralCode(referralCode)
+      : null;
+    if (referralCode && !affiliate) {
+      return res.status(400).json({ message: "This affiliate referral code is invalid or inactive." });
+    }
+
     const user = await User.create({
       name: name.trim(),
       businessName: businessName.trim(),
@@ -60,6 +92,9 @@ export async function signup(req, res, next) {
       role,
       phone: normalizedPhone,
       lastLoginAt,
+      referredByAffiliate: affiliate?._id || null,
+      referralCode: affiliate ? referralCode : "",
+      referredAt: affiliate ? lastLoginAt : null,
     });
 
     const shop = await Shop.create({
@@ -69,6 +104,8 @@ export async function signup(req, res, next) {
       phone: normalizedPhone,
       email: normalizedEmail,
       openingBalancePaise,
+      openingCashPaise,
+      openingBankPaise,
       lastLoginAt,
     });
 

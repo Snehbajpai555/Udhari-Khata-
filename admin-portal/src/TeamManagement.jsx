@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Building2, Pencil, Plus, ShieldCheck, UserRound, X } from "lucide-react";
+import { Building2, Gift, Pencil, Plus, ShieldCheck, UserRound, X } from "lucide-react";
 import { apiRequest, formatDate } from "./api.js";
 import { ADMIN_ROLE_DETAILS } from "./roles.js";
 
@@ -14,7 +14,7 @@ const EMPTY_FORM = {
 };
 const EMPTY_DEPARTMENT = { name: "", description: "" };
 
-export default function TeamManagement({ token, canManage = false }) {
+export default function TeamManagement({ token, canManage = false, onOpenAffiliates }) {
   const [members, setMembers] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -159,8 +159,9 @@ export default function TeamManagement({ token, canManage = false }) {
           <h1>Team &amp; roles</h1>
           <p>Manage employees, departments, and secure portal permissions.</p>
         </div>
-        {canManage && (
-          <button
+        <div className="admin-page-actions">
+          {onOpenAffiliates && <button className="button secondary" onClick={onOpenAffiliates}><Gift size={15} />Affiliate department</button>}
+          {canManage && <button
             className="button primary"
             onClick={() => {
               if (formOpen) resetMemberForm();
@@ -169,8 +170,8 @@ export default function TeamManagement({ token, canManage = false }) {
           >
             {formOpen ? <X size={15} /> : <Plus size={15} />}
             {formOpen ? "Close form" : "Add team member"}
-          </button>
-        )}
+          </button>}
+        </div>
       </div>
 
       {error && <div className="alert error page-alert" role="alert">{error}</div>}
@@ -188,7 +189,7 @@ export default function TeamManagement({ token, canManage = false }) {
             <label>Name<input autoComplete="name" required maxLength={120} value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} /></label>
             <label>Email<input autoComplete="email" type="email" required maxLength={254} value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} /></label>
             <label>Phone<input autoComplete="tel" type="tel" maxLength={40} value={form.phone} onChange={(event) => setForm({ ...form, phone: event.target.value })} /></label>
-            <label>Role<select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value })}>{ROLES.map((role) => <option key={role}>{role}</option>)}</select></label>
+            <label>Role<select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value })}>{ROLES.map((role) => <option key={role}>{role}</option>)}</select>{form.role === "Affiliate Marketer" && <small>Affiliate Marketing department and a unique referral code are assigned automatically.</small>}</label>
             <label>Department<select value={form.departmentId} onChange={(event) => setForm({ ...form, departmentId: event.target.value })}><option value="">Unassigned</option>{departments.filter((department) => department.active).map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</select></label>
             <label>Password<input autoComplete="new-password" type="password" required={!editingId} minLength={8} maxLength={256} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} /></label>
           </div>
@@ -209,7 +210,7 @@ export default function TeamManagement({ token, canManage = false }) {
         ) : (
           <div className="table-scroll">
             <table className="admin-team-table">
-              <thead><tr><th>Employee</th><th>Phone</th><th>Department</th><th>Role</th><th>Last sign-in</th><th>Status</th><th>Actions</th></tr></thead>
+              <thead><tr><th>Employee</th><th>Phone</th><th>Department</th><th>Role</th><th>Referral code</th><th>Last sign-in</th><th>Status</th><th>Actions</th></tr></thead>
               <tbody>
                 {members.map((member) => (
                   <tr key={member.id}>
@@ -217,6 +218,7 @@ export default function TeamManagement({ token, canManage = false }) {
                     <td>{member.phone || "—"}</td>
                     <td>{member.department || "Unassigned"}</td>
                     <td><span className="status-tag">{member.role}</span></td>
+                    <td>{member.referralCode || "—"}</td>
                     <td>{formatDate(member.lastLoginAt)}</td>
                     <td><span className={`status-tag ${member.active ? "active" : "inactive"}`}>{member.active ? "Active" : "Disabled"}</span></td>
                     <td>

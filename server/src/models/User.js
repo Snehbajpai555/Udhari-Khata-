@@ -47,6 +47,14 @@ const userSchema = new mongoose.Schema(
     blockedAt: { type: Date, default: null },
     blockedReason: { type: String, trim: true, maxlength: 500, default: "" },
     lastLoginAt: { type: Date, default: null },
+    referredByAffiliate: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "SuperAdminTeamMember",
+      default: null,
+      index: true,
+    },
+    referralCode: { type: String, trim: true, uppercase: true, default: "" },
+    referredAt: { type: Date, default: null },
   },
   {
     timestamps: true,
