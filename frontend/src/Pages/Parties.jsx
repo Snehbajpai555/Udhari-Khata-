@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Download, Pencil, Plus, Search, Trash2, Users, X } from 'lucide-react'
+import { Download, MessageCircle, Pencil, Plus, Search, Trash2, Users, X } from 'lucide-react'
 import AppLayout from '../Components/AppLayout'
 import PageHeader from '../Components/PageHeader'
 import MetricCard from '../Components/MetricCard'
 import Toast from '../Components/Toast'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../api/client'
+import { createWhatsAppUrl } from '../utils/whatsapp'
 
 const money = (paise) => `₹ ${(paise / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 const emptyParty = { accountType: 'Debtor', name: '', phone: '', email: '', address: '', category: 'Regular', creditLimit: '', openingBalance: '' }
@@ -74,6 +75,20 @@ export default function Parties() {
     if (type === 'all') next.delete('type')
     else next.set('type', type)
     setSearchParams(next)
+  }
+
+  const sendWhatsAppReminder = (customer) => {
+    const amount = ((customer.outstandingPaise || 0) / 100).toLocaleString('en-IN', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })
+    const message = `Namaste ${customer.name}, Udhari Khata se reminder hai. Aapka ₹${amount} udhaar baki hai. Kripya jald payment kar dein. Dhanyavaad!`
+    const url = createWhatsAppUrl(customer.phone, message)
+    if (!url) {
+      setToast('Phone number not available')
+      return
+    }
+    window.open(url, '_blank', 'noopener,noreferrer')
   }
 
   const openAdd = (type = 'Debtor') => setDialog({ ...emptyParty, accountType: type })
@@ -191,7 +206,7 @@ export default function Parties() {
                   <td className="px-4 py-4 text-slate-600">{party.phone || party.email || '—'}</td>
                   <td className="px-4 py-4 text-slate-600">{party.accountType === 'Debtor' ? party.category : 'Supplier'}</td>
                   <td className="px-4 py-4"><p className="font-bold text-slate-800">{money(party.outstandingPaise || 0)}</p><p className="mt-0.5 text-xs text-slate-400">{party.accountType === 'Debtor' ? 'Owed to shop' : 'Payable by shop'}</p></td>
-                  <td className="px-5 py-4"><div className="flex justify-end gap-1"><button type="button" onClick={() => openEdit(party)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label={`Edit ${party.name}`}><Pencil size={16} /></button>{party.accountType === 'Debtor' && <button type="button" onClick={() => removeDebtor(party)} className="rounded-lg p-2 text-slate-500 hover:bg-red-50 hover:text-red-600" aria-label={`Remove ${party.name}`}><Trash2 size={16} /></button>}</div></td>
+                  <td className="px-5 py-4"><div className="flex justify-end gap-1">{party.accountType === 'Debtor' && <button type="button" onClick={() => sendWhatsAppReminder(party)} className="rounded-lg p-2 text-green-600 hover:bg-green-50" aria-label={`WhatsApp reminder to ${party.name}`}><MessageCircle size={16} /></button>}<button type="button" onClick={() => openEdit(party)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label={`Edit ${party.name}`}><Pencil size={16} /></button>{party.accountType === 'Debtor' && <button type="button" onClick={() => removeDebtor(party)} className="rounded-lg p-2 text-slate-500 hover:bg-red-50 hover:text-red-600" aria-label={`Remove ${party.name}`}><Trash2 size={16} /></button>}</div></td>
                 </tr>)}</tbody>
               </table>
             </div>

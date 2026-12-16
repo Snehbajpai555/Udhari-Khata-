@@ -5,7 +5,7 @@ import MetricCard from '../Components/MetricCard'
 import Toast from '../Components/Toast'
 import { apiGet, apiPost } from '../api/client'
 import { useAuth } from '../contexts/auth-context.js'
-import { createWhatsAppUrl } from '../utils/whatsapp.js'
+import { cleanPhone, createWhatsAppUrl } from '../utils/whatsapp.js'
 import {
   compatibleUnits,
   convertUnitQuantity,
@@ -456,18 +456,22 @@ export function BillingPanel({ onTransactionChanged }) {
     }
   }
 
-  const sendInvoiceToWhatsApp = (invoice) => {
+  const sendInvoiceOnWhatsApp = (invoice) => {
     const customer = invoice.customer
-    const balanceDuePaise = Math.max(
-      invoice.totalPaise - (invoice.returnedPaise || 0) - (invoice.amountPaidPaise || 0),
-      0,
-    )
+    const phone = cleanPhone(customer?.phone)
+    if (!phone) {
+      setToast('Phone number not available')
+      return
+    }
+    const dueDate = invoice.dueDate
+      ? new Date(invoice.dueDate).toLocaleDateString('en-IN')
+      : 'Not specified'
     const url = createWhatsAppUrl(
-      customer?.phone,
-      `Hi ${customer?.name || 'there'}, here are your bill details from ${shopName}:\nInvoice: ${invoice.reference}\nDate: ${(invoice.invoiceDate || invoice.createdAt)?.slice(0, 10)}\nTotal: ${money(invoice.totalPaise)}\nPaid: ${money(invoice.amountPaidPaise || 0)}\nBalance due: ${money(balanceDuePaise)}\nThank you for your business.`,
+      phone,
+      `Hello ${customer.name},\nInvoice: ${invoice.reference}\nInvoice amount: ${money(invoice.totalPaise)}\nDue date: ${dueDate}\nThank you.`,
     )
     if (!url) {
-      setToast('A valid customer phone number is required to open WhatsApp.')
+      setToast('Phone number not available')
       return
     }
     window.open(url, '_blank', 'noopener,noreferrer')
@@ -484,7 +488,7 @@ export function BillingPanel({ onTransactionChanged }) {
         </section>
         <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
           <div className="border-b border-slate-200 p-4"><label className="flex max-w-sm items-center gap-2 rounded-lg border border-slate-200 px-3 py-2"><Search size={16} className="text-slate-400" /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search invoices" className="w-full text-sm outline-none" /></label></div>
-          {loading ? <p className="px-6 py-16 text-center text-sm text-slate-500">Loading invoices…</p> : loadError ? <div role="alert" className="px-6 py-12 text-center"><p className="font-semibold text-red-600">{loadError}</p><button type="button" onClick={loadData} className="mt-3 text-sm font-bold text-[#159A8A]">Try again</button></div> : filtered.length ? <div className="overflow-x-auto"><table className="w-full min-w-[850px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-5 py-3">Invoice</th><th className="px-4 py-3">Customer</th><th className="px-4 py-3">Date</th><th className="px-4 py-3">Total incl. GST</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Actions</th></tr></thead><tbody className="divide-y divide-slate-100">{filtered.map((invoice) => <tr key={invoice._id} className="hover:bg-slate-50"><td className="px-5 py-4 font-bold text-[#172B4D]">{invoice.reference}</td><td className="px-4 py-4">{invoice.customer?.name || 'Walk-in customer'}</td><td className="px-4 py-4 text-slate-600">{(invoice.invoiceDate || invoice.createdAt)?.slice(0, 10)}</td><td className="px-4 py-4 font-semibold">{money(invoice.totalPaise)}</td><td className="px-4 py-4"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${invoice.status === 'Paid' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-600'}`}>{invoice.status}</span></td><td className="px-4 py-4"><div className="flex items-center gap-1"><button type="button" onClick={() => setSelectedInvoice(invoice)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label={`Preview ${invoice.reference}`}><Printer size={16} /></button><button type="button" onClick={() => sendInvoiceToWhatsApp(invoice)} disabled={!invoice.customer?.phone} title={!invoice.customer?.phone ? 'No customer phone number on this invoice' : 'Open WhatsApp with bill details'} className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-xs font-semibold text-[#11796E] hover:bg-[#E9F5F3] disabled:cursor-not-allowed disabled:opacity-40"><MessageCircle size={15} /> Send to WhatsApp</button></div></td></tr>)}</tbody></table></div> : <p className="px-6 py-16 text-center text-sm text-slate-500">No invoices yet. Create an invoice to get started.</p>}
+          {loading ? <p className="px-6 py-16 text-center text-sm text-slate-500">Loading invoices…</p> : loadError ? <div role="alert" className="px-6 py-12 text-center"><p className="font-semibold text-red-600">{loadError}</p><button type="button" onClick={loadData} className="mt-3 text-sm font-bold text-[#159A8A]">Try again</button></div> : filtered.length ? <div className="overflow-x-auto"><table className="w-full min-w-[850px] text-left text-sm"><thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr><th className="px-5 py-3">Invoice</th><th className="px-4 py-3">Customer</th><th className="px-4 py-3">Date</th><th className="px-4 py-3">Total incl. GST</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Actions</th></tr></thead><tbody className="divide-y divide-slate-100">{filtered.map((invoice) => <tr key={invoice._id} className="hover:bg-slate-50"><td className="px-5 py-4 font-bold text-[#172B4D]">{invoice.reference}</td><td className="px-4 py-4">{invoice.customer?.name || 'Walk-in customer'}</td><td className="px-4 py-4 text-slate-600">{(invoice.invoiceDate || invoice.createdAt)?.slice(0, 10)}</td><td className="px-4 py-4 font-semibold">{money(invoice.totalPaise)}</td><td className="px-4 py-4"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${invoice.status === 'Paid' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-600'}`}>{invoice.status}</span></td><td className="px-4 py-4"><div className="flex items-center gap-1"><button type="button" onClick={() => setSelectedInvoice(invoice)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label={`Preview ${invoice.reference}`}><Printer size={16} /></button><button type="button" onClick={() => sendInvoiceOnWhatsApp(invoice)} title={!invoice.customer?.phone ? 'No customer phone number on this invoice' : 'Open WhatsApp with bill details'} className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-xs font-semibold text-green-700 hover:bg-green-50"><MessageCircle size={15} /> Send on WhatsApp</button></div></td></tr>)}</tbody></table></div> : <p className="px-6 py-16 text-center text-sm text-slate-500">No invoices yet. Create an invoice to get started.</p>}
         </section>
         <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
           <div className="border-b border-slate-200 px-5 py-4"><h2 className="font-bold text-[#172B4D]">Vouchers</h2><p className="mt-1 text-sm text-slate-500">Voucher records for debtors and creditors.</p></div>
@@ -629,7 +633,7 @@ export function BillingPanel({ onTransactionChanged }) {
             </div>
             <div className="ml-auto mt-5 max-w-xs space-y-2 text-sm"><div className="flex justify-between"><span>Subtotal</span><strong>{money(selectedInvoice.subtotalPaise)}</strong></div><div className="flex justify-between"><span>GST</span><strong>{money(selectedInvoice.gstPaise || 0)}</strong></div><div className="flex justify-between border-t border-slate-300 pt-2 text-base"><strong>Total</strong><strong>{money(selectedInvoice.totalPaise)}</strong></div>{(selectedInvoice.returnedPaise || 0) > 0 && <div className="flex justify-between text-amber-700"><span>Returned</span><span>− {money(selectedInvoice.returnedPaise)}</span></div>}<div className="flex justify-between text-slate-600"><span>Paid</span><span>{money(selectedInvoice.amountPaidPaise || 0)}</span></div><div className="flex justify-between font-bold"><span>Balance due</span><span>{money(selectedInvoice.totalPaise - (selectedInvoice.returnedPaise || 0) - (selectedInvoice.amountPaidPaise || 0))}</span></div></div>
             <p className="mt-10 border-t border-slate-200 pt-4 text-center text-xs text-slate-500">Thank you for your business.</p>
-            <div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setSelectedInvoice(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold">Close</button><button type="button" onClick={() => sendInvoiceToWhatsApp(selectedInvoice)} disabled={!selectedInvoice.customer?.phone} title={!selectedInvoice.customer?.phone ? 'No customer phone number on this invoice' : 'Open WhatsApp with bill details'} className="inline-flex items-center gap-2 rounded-lg bg-[#159A8A] px-4 py-2 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-50"><MessageCircle size={15} /> Send to WhatsApp</button><button type="button" onClick={() => window.print()} className="inline-flex items-center gap-2 rounded-lg bg-[#172B4D] px-4 py-2 text-sm font-bold text-white"><Printer size={15} /> Print bill</button></div>
+            <div className="mt-5 flex justify-end gap-2"><button type="button" onClick={() => setSelectedInvoice(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-bold">Close</button><button type="button" onClick={() => sendInvoiceOnWhatsApp(selectedInvoice)} title={!selectedInvoice.customer?.phone ? 'No customer phone number on this invoice' : 'Open WhatsApp with bill details'} className="inline-flex items-center gap-2 rounded-lg bg-green-600 px-4 py-2 text-sm font-bold text-white hover:bg-green-700"><MessageCircle size={15} /> Send on WhatsApp</button><button type="button" onClick={() => window.print()} className="inline-flex items-center gap-2 rounded-lg bg-[#172B4D] px-4 py-2 text-sm font-bold text-white"><Printer size={15} /> Print bill</button></div>
           </article>
         </div>}
         {selectedVoucher && <div className="invoice-print fixed inset-0 z-[100] overflow-y-auto bg-slate-950/40 p-4 sm:p-8">

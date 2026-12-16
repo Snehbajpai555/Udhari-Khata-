@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Download, Pencil, Plus, Search, Trash2, Users, X } from 'lucide-react'
+import { Download, MessageCircle, Pencil, Plus, Search, Trash2, Users, X } from 'lucide-react'
 import AppLayout from '../Components/AppLayout'
 import PageHeader from '../Components/PageHeader'
 import MetricCard from '../Components/MetricCard'
 import Toast from '../Components/Toast'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../api/client'
+import { createWhatsAppUrl } from '../utils/whatsapp'
 
 const money = (paise) => `₹ ${(paise / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 const emptyForm = { name: '', phone: '', address: '', accountType: 'Debtor', category: 'Regular', creditLimit: '', balance: '' }
@@ -22,6 +23,20 @@ export default function Customers() {
   const [ledger, setLedger] = useState([])
   const [ledgerLoading, setLedgerLoading] = useState(false)
   const [toast, setToast] = useState('')
+
+  const sendWhatsAppReminder = (customer) => {
+    const amount = ((customer.outstandingPaise || 0) / 100).toLocaleString('en-IN', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })
+    const message = `Namaste ${customer.name}, Udhari Khata se reminder hai. Aapka ₹${amount} udhaar baki hai. Kripya jald payment kar dein. Dhanyavaad!`
+    const url = createWhatsAppUrl(customer.phone, message)
+    if (!url) {
+      setToast('Phone number not available')
+      return
+    }
+    window.open(url, '_blank', 'noopener,noreferrer')
+  }
 
   const loadCustomers = async () => {
     setLoadError('')
@@ -169,7 +184,7 @@ export default function Customers() {
             </label>
             <div className="flex gap-2 overflow-x-auto">
               {['All', 'Regular', 'Retail', 'Wholesale'].map((item) => (
-                <button key={item} type="button" onClick={() => setCategory(item)} className={`shrink-0 rounded-lg px-3 py-2 text-sm font-semibold ${category === item ? 'bg-[#E9F5F3] text-  [#159A8A]' : 'border border-slate-200 text-slate-600'}`}>{item}</button>
+                <button key={item} type="button" onClick={() => setCategory(item)} className={`shrink-0 rounded-lg px-3 py-2 text-sm font-semibold ${category === item ? 'bg-[#E9F5F3] text-[#159A8A]' : 'border border-slate-200 text-slate-600'}`}>{item}</button>
               ))}
             </div>
           </div>
@@ -191,7 +206,7 @@ export default function Customers() {
                       <td className="px-4 py-4 text-slate-600">{customer.phone}</td>
                       <td className="px-4 py-4"><p className={`font-bold ${customer.outstandingPaise ? 'text-red-600' : 'text-green-700'}`}>{money(customer.outstandingPaise)}</p><p className="mt-0.5 text-xs text-slate-400">Limit {money(customer.creditLimitPaise)}</p></td>
                       <td className="px-4 py-4 text-slate-600">{customer.updatedAt?.slice(0, 10) || '—'}</td>
-                      <td className="px-5 py-4"><div className="flex justify-end gap-1"><button type="button" onClick={() => openEdit(customer)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label={`Edit ${customer.name}`}><Pencil size={16} /></button><button type="button" onClick={() => exportStatement(customer)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label={`Export statement for ${customer.name}`}><Download size={16} /></button><button type="button" onClick={() => deleteCustomer(customer)} className="rounded-lg p-2 text-slate-500 hover:bg-red-50 hover:text-red-600" aria-label={`Delete ${customer.name}`}><Trash2 size={16} /></button></div></td>
+                      <td className="px-5 py-4"><div className="flex justify-end gap-1"><button type="button" onClick={() => sendWhatsAppReminder(customer)} className="rounded-lg p-2 text-green-600 hover:bg-green-50" aria-label={`WhatsApp reminder to ${customer.name}`}><MessageCircle size={16} /></button><button type="button" onClick={() => openEdit(customer)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label={`Edit ${customer.name}`}><Pencil size={16} /></button><button type="button" onClick={() => exportStatement(customer)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label={`Export statement for ${customer.name}`}><Download size={16} /></button><button type="button" onClick={() => deleteCustomer(customer)} className="rounded-lg p-2 text-slate-500 hover:bg-red-50 hover:text-red-600" aria-label={`Delete ${customer.name}`}><Trash2 size={16} /></button></div></td>
                     </tr>
                   ))}
                 </tbody>
@@ -229,7 +244,7 @@ export default function Customers() {
             <dl className="mt-5 space-y-4 text-sm"><div><dt className="text-slate-400">Phone</dt><dd className="mt-1 font-semibold text-slate-700">{profile.phone}</dd></div><div><dt className="text-slate-400">Address</dt><dd className="mt-1 font-semibold text-slate-700">{profile.address || '—'}</dd></div></dl>
             <div className="mt-6 flex items-center justify-between"><h3 className="font-bold text-[#172B4D]">Khata ledger</h3><button type="button" onClick={() => exportStatement(profile)} className="text-xs font-bold text-[#159A8A]">Export CSV</button></div>
             {ledgerLoading ? <p className="mt-3 text-sm text-slate-500">Loading ledger…</p> : ledger.length ? <div className="mt-3 divide-y divide-slate-100">{ledger.map((entry) => <div key={entry._id} className="py-3"><div className="flex justify-between gap-3"><p className="font-semibold text-slate-700">{entry.type}</p><p className="font-bold text-[#172B4D]">{money(entry.amountPaise)}</p></div><p className="mt-1 text-xs text-slate-500">{entry.transactionDate?.slice(0, 10)} · {entry.reference}</p></div>)}</div> : <p className="mt-3 text-sm text-slate-500">No ledger activity yet.</p>}
-            <button type="button" onClick={() => setToast(`Reminder prepared for ${profile.name}. Sending is not configured.`)} className="mt-5 w-full rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-bold text-slate-700">Prepare payment reminder</button>
+            <button type="button" onClick={() => sendWhatsAppReminder(profile)} className="mt-5 w-full rounded-lg bg-green-600 px-3 py-2.5 text-sm font-bold text-white hover:bg-green-700">Send WhatsApp Reminder</button>
           </aside>
         </div>
       )}
