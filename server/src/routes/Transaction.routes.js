@@ -16,6 +16,7 @@ import {
   createSupplierPayment,
   updateTransactionMetadata,
   reverseTransaction,
+  deleteTransaction,
 } from "../services/ledgerService.js";
 
 const router = express.Router();
@@ -45,6 +46,71 @@ function getIdempotencyKey(req, res) {
 async function handleError(res, next, error) {
   if (error?.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
   return next(error);
+}
+
+/**
+ * Synchronises payment state when a sale type is changed.
+ * Cash Sale: the full amount is considered paid, outstanding is zero.
+ * Credit Given: no amount is considered paid, the full amount is outstanding.
+ */
+async function applySaleTypeChange({ shopId, transactionId, newType }) {
+  const transaction = await Transaction.findOne({ _id: transactionId, shop: shopId });
+  if (!transaction) {
+    const error = new Error("Transaction not found.");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  if (transaction.type === newType) return transaction;
+
+  const allowedTransition =
+    (transaction.type === "Cash Sale" && newType === "Credit Given") ||
+    (transaction.type === "Credit Given" && newType === "Cash Sale");
+
+  if (!allowedTransition) {
+    const error = new Error("Type can only be changed between Cash Sale and Credit Given.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // A sale with a recorded return cannot change type, because the return
+  // is already linked to the original payment state.
+  if ((transaction.returnedPaise || 0) > 0) {
+    const error = new Error("Type cannot be changed after a return has been recorded.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  transaction.type = newType;
+
+  if (newType === "Credit Given") {
+    // Credit sale: nothing is paid yet, the full amount becomes outstanding.
+    transaction.amountPaidPaise = 0;
+    await transaction.save();
+    await Invoice.updateMany(
+      { shop: shopId, transaction: transaction._id },
+      { $set: { amountPaidPaise: 0 } }
+    );
+    // Remove the automatic cash payment created for the Cash Sale, if present.
+    // Manual payments recorded separately are preserved.
+    await Payment.deleteMany({
+      shop: shopId,
+      transaction: transaction._id,
+      description: { $regex: /^Cash Sale/i },
+    });
+  }
+
+  if (newType === "Cash Sale") {
+    // Cash sale: the full amount is paid, outstanding becomes zero.
+    transaction.amountPaidPaise = transaction.amountPaise;
+    await transaction.save();
+    await Invoice.updateMany(
+      { shop: shopId, transaction: transaction._id },
+      { $set: { amountPaidPaise: transaction.amountPaise } }
+    );
+  }
+
+  return transaction;
 }
 
 router.get("/", async (req, res, next) => {
@@ -179,7 +245,7 @@ router.get("/", async (req, res, next) => {
       return {
         ...item,
         supplierName: item.supplierName || item.supplier?.name || "",
-        invoiceSummary: item.type === "Cash Sale" && invoice
+        invoiceSummary: (item.type === "Cash Sale" || item.type === "Credit Given") && invoice
           ? {
             subtotalPaise: invoice.subtotalPaise,
             gstPaise: invoice.gstPaise || 0,
@@ -370,6 +436,7 @@ router.patch("/:id", requireRole("Owner", "Manager"), async (req, res, next) => 
   const parsed = z.object({
     transactionDate: z.string().datetime({ offset: true }),
     description: z.string().trim().max(300),
+    type: z.enum(["Cash Sale", "Credit Given"]).optional(),
     items: z.array(z.object({
       productId: z.string().regex(/^[a-f\d]{24}$/i),
       quantity: z.number().finite().positive().max(1000000000),
@@ -380,13 +447,21 @@ router.patch("/:id", requireRole("Owner", "Manager"), async (req, res, next) => 
   }).safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ success: false, message: "Enter a valid date, description, and bill items.", errors: parsed.error.flatten() });
   try {
+    const { type, ...metadata } = parsed.data;
     const data = await updateTransactionMetadata({
       shopId: req.shopId,
       actorId: req.userId,
       transactionId: req.params.id,
       ipAddress: req.ip,
-      ...parsed.data,
+      ...metadata,
     });
+    if (type) {
+      await applySaleTypeChange({
+        shopId: req.shopId,
+        transactionId: req.params.id,
+        newType: type,
+      });
+    }
     return res.json({ success: true, data });
   } catch (error) {
     return handleError(res, next, error);
@@ -429,6 +504,20 @@ router.post("/:id/reverse", requireRole("Owner", "Manager"), async (req, res, ne
       ipAddress: req.ip,
     });
     return res.status(201).json({ success: true, data });
+  } catch (error) {
+    return handleError(res, next, error);
+  }
+});
+
+router.delete("/:id", requireRole("Owner", "Manager"), async (req, res, next) => {
+  try {
+    const data = await deleteTransaction({
+      shopId: req.shopId,
+      actorId: req.userId,
+      transactionId: req.params.id,
+      ipAddress: req.ip,
+    });
+    return res.json({ success: true, data });
   } catch (error) {
     return handleError(res, next, error);
   }
