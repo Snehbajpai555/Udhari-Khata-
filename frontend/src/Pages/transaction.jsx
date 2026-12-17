@@ -5,7 +5,7 @@ import AppLayout from '../Components/AppLayout'
 import PageHeader from '../Components/PageHeader'
 import MetricCard from '../Components/MetricCard'
 import Toast from '../Components/Toast'
-import { apiGet, apiPatch, apiPost } from '../api/client'
+import { apiGet, apiPatch, apiPost, apiDelete } from '../api/client'
 import { useAuth } from '../contexts/auth-context.js'
 import BillingPanel from './Billing'
 import { isValidUnitQuantity } from '../utils/productUnits.js'
@@ -93,7 +93,12 @@ export default function Transaction() {
     const matchesTo = !to || row.date <= to
     return matchesTab && matchesStatus && matchesSearch && matchesFrom && matchesTo
   }).sort((a, b) => b.date.localeCompare(a.date)), [from, rows, search, status, tab, to])
-  const editingBill = editing && ['Cash Sale', 'Purchase'].includes(editing.type)
+
+  // Outstanding = sum of balances for Credit Given only
+  const totalOutstandingPaise = useMemo(() => rows.filter((r) => r.type === 'Credit Given').reduce((sum, r) => sum + getBalance(r), 0), [rows])
+
+  // Treat Credit Given as a bill too, so its items can be edited
+  const editingBill = editing && ['Cash Sale', 'Credit Given', 'Purchase'].includes(editing.type)
   const canEditBillItems = editingBill &&
     !(editing.returnedPaise > 0) &&
     !editing.items.some((item) => item.returnedQuantity > 0)
@@ -120,9 +125,20 @@ export default function Transaction() {
     }
   }
 
+  const deleteTransaction = async (row) => {
+    if (!window.confirm(`Delete ${row.reference}? Stock and party balance will be restored. This cannot be undone.`)) return
+    try {
+      await apiDelete(`/api/transactions/${row.id}`)
+      setToast('Transaction deleted.')
+      await loadData()
+    } catch (error) {
+      setToast(error.message)
+    }
+  }
+
   const openEdit = async (row) => {
     let editProducts = products
-    if (['Cash Sale', 'Purchase'].includes(row.type) && !editProducts.length) {
+    if (['Cash Sale', 'Credit Given', 'Purchase'].includes(row.type) && !editProducts.length) {
       try {
         const result = await apiGet('/api/products?limit=100')
         editProducts = result.data
@@ -134,6 +150,7 @@ export default function Transaction() {
     }
     setEditing({
       ...row,
+      originalType: row.type,
       items: row.items.map((item) => ({
         ...item,
         productId: item.productId || item.product,
@@ -182,11 +199,20 @@ export default function Transaction() {
       setToast('Check every bill item, quantity, unit price, and GST rate.')
       return
     }
+    // Type can only be changed between Cash Sale and Credit Given
+    const typeChanged = editing.type !== editing.originalType
+    const isSaleTypeChange = ['Cash Sale', 'Credit Given'].includes(editing.originalType) && ['Cash Sale', 'Credit Given'].includes(editing.type)
+    if (typeChanged && !isSaleTypeChange) {
+      setToast('Type can only be changed between Cash Sale and Credit Given.')
+      return
+    }
     setSavingEdit(true)
     try {
       await apiPatch(`/api/transactions/${editing.id}`, {
         transactionDate: new Date(`${editing.date}T00:00:00.000Z`).toISOString(),
         description: editing.description,
+        // Send the new type to the backend
+        ...(typeChanged ? { type: editing.type } : {}),
         ...(canEditBillItems ? {
           items: editing.items.map((item) => ({
             productId: item.productId,
@@ -213,7 +239,7 @@ export default function Transaction() {
       const quantity = Number(returnQuantities[String(item.lineIndex ?? item.productId)] || 0)
       if (!isValidUnitQuantity(quantity, item.unit || 'piece') || quantity <= 0) return []
       return [{
-        ...(returning.type === 'Cash Sale'
+        ...(returning.type === 'Cash Sale' || returning.type === 'Credit Given'
           ? { lineIndex: item.lineIndex }
           : { productId: item.productId }),
         quantity,
@@ -287,8 +313,9 @@ export default function Transaction() {
           }
         />
 
-        <section className="grid gap-4 sm:grid-cols-1">
+        <section className="grid gap-4 sm:grid-cols-2">
           <MetricCard label="Total transactions" value={transactionCount.toLocaleString('en-IN')} caption="All ledger entries, including reversals" />
+          <MetricCard label="Total Outstanding (Credit Given)" value={money(totalOutstandingPaise)} caption="Total unpaid Credit Given — matches the list below" />
         </section>
 
         <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
@@ -322,7 +349,7 @@ export default function Transaction() {
                     <td className="px-4 py-4 text-green-700">{money(row.amountPaidPaise)}</td>
                     <td className="px-4 py-4 font-bold text-red-600">{money(getBalance(row))}</td>
                     <td className="px-4 py-4"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${getStatus(row) === 'Paid' ? 'bg-green-50 text-green-700' : getStatus(row) === 'Reversed' ? 'bg-slate-100 text-slate-500' : 'bg-red-50 text-red-600'}`}>{getStatus(row)}</span></td>
-                    <td className="px-5 py-4"><div className="flex justify-end gap-1">{row.status !== 'Reversed' && <>{['Cash Sale', 'Purchase'].includes(row.type) && row.items.some((item) => item.returnableQuantity > 0) && <button type="button" onClick={() => { setReturning(row); setReturnQuantities({}); setReturnPaymentMethod('Cash') }} className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-xs font-bold text-amber-700 hover:bg-amber-50" aria-label={`Return items from ${row.reference}`}>Return</button>}<button type="button" onClick={() => openEdit(row)} className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100" aria-label={`Edit transaction ${row.reference}`}><Pencil size={14} /> Edit</button><button type="button" onClick={() => reverse(row)} className="rounded-lg p-2 text-slate-500 hover:bg-red-50 hover:text-red-600" aria-label={`Reverse ${row.reference}`}><RotateCcw size={16} /></button></>}</div></td>
+                    <td className="px-5 py-4"><div className="flex justify-end gap-1">{row.status !== 'Reversed' && <>{['Cash Sale', 'Credit Given', 'Purchase'].includes(row.type) && row.items.some((item) => item.returnableQuantity > 0) && <button type="button" onClick={() => { setReturning(row); setReturnQuantities({}); setReturnPaymentMethod('Cash') }} className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-xs font-bold text-amber-700 hover:bg-amber-50" aria-label={`Return items from ${row.reference}`}>Return</button>}<button type="button" onClick={() => openEdit(row)} className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100" aria-label={`Edit transaction ${row.reference}`}><Pencil size={14} /> Edit</button><button type="button" onClick={() => deleteTransaction(row)} className="inline-flex items-center gap-1 rounded-lg px-2 py-2 text-xs font-bold text-red-600 hover:bg-red-50" aria-label={`Delete transaction ${row.reference}`}><Trash2 size={14} /> Delete</button><button type="button" onClick={() => reverse(row)} className="rounded-lg p-2 text-slate-500 hover:bg-red-50 hover:text-red-600" aria-label={`Reverse ${row.reference}`}><RotateCcw size={16} /></button></>}</div></td>
                   </tr>
                 ))}</tbody>
               </table>
@@ -337,6 +364,15 @@ export default function Transaction() {
         <p className="mt-3 rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-800">{editingBill ? canEditBillItems ? 'Changing bill items recalculates totals, GST, stock, and outstanding balances. The edited total cannot be less than the amount already paid.' : 'Bill items cannot be edited after a return has been recorded. You can still update the date and description.' : 'Only the date and description can be changed for this transaction type.'}</p>
         <div className="mt-5 space-y-4">
           <label className="block text-sm font-semibold text-slate-700">Transaction date<input required type="date" value={editing.date} onChange={(event) => setEditing({ ...editing, date: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
+          {['Cash Sale', 'Credit Given'].includes(editing.originalType) && (
+            <label className="block text-sm font-semibold text-slate-700">Type
+              <select value={editing.type} onChange={(event) => setEditing({ ...editing, type: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal">
+                <option value="Cash Sale">Cash Sale — payment received now</option>
+                <option value="Credit Given">Credit Given — payment due later</option>
+              </select>
+              <span className="mt-1 block text-xs font-normal text-slate-500">Cash Sale to Credit Given moves this to Outstanding. Credit Given to Cash Sale removes it from Outstanding.</span>
+            </label>
+          )}
           <label className="block text-sm font-semibold text-slate-700">Description<input maxLength="300" value={editing.description || ''} onChange={(event) => setEditing({ ...editing, description: event.target.value })} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2.5 font-normal" /></label>
         </div>
         {canEditBillItems && <div className="mt-5 space-y-3">
