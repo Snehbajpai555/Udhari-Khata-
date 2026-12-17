@@ -48,7 +48,6 @@ async function nextReference(prefix, model) {
       if (error?.code !== 11000) throw error;
     }
   }
-
   counter = await Counter.findOneAndUpdate(
     { _id: counterId },
     { $inc: { sequence: 1 } },
@@ -259,7 +258,6 @@ export async function createSale({ shopId, actorId, customerId, items, amountPai
     await session.withTransaction(async () => {
       const existing = await existingByIdempotency(shopId, idempotencyKey, session);
       if (existing) { result = existing; return; }
-
       let subtotalPaise = 0;
       let gstPaise = 0;
       const resolvedItems = [];
@@ -310,7 +308,6 @@ export async function createSale({ shopId, actorId, customerId, items, amountPai
       const totalPaise = subtotalPaise + gstPaise;
       assertSafeInvoiceTotal(totalPaise);
       if (amountPaidPaise > totalPaise) throw Object.assign(new Error("Amount paid cannot exceed sale total."), { statusCode: 422 });
-
       const customer = customerId
         ? await Customer.findOne({ _id: customerId, shop: shopId }).session(session)
         : null;
@@ -326,7 +323,6 @@ export async function createSale({ shopId, actorId, customerId, items, amountPai
         customer.outstandingPaise += creditPaise;
         await customer.save({ session });
       }
-
       const [transaction] = await Transaction.create([{
         shop: shopId,
         reference: await nextReference("VCH", Transaction),
@@ -350,7 +346,6 @@ export async function createSale({ shopId, actorId, customerId, items, amountPai
           createdBy: actorId,
         }], { session });
       }
-
       await Invoice.create([{
         shop: shopId,
         customer: customer?._id || null,
@@ -367,7 +362,6 @@ export async function createSale({ shopId, actorId, customerId, items, amountPai
         paymentMethod: paymentMethod || "Cash",
         createdBy: actorId,
       }], { session });
-
       for (const item of resolvedItems) {
         item.product.stock = Math.max(0, item.product.stock - item.quantity);
         await item.product.save({ session });
@@ -414,7 +408,6 @@ export async function createPurchase({ shopId, actorId, supplierId, items, amoun
       if (existing) { result = existing; return; }
       const supplier = await Supplier.findOne({ _id: supplierId, shop: shopId }).session(session);
       if (!supplier) throw Object.assign(new Error("Supplier not found in this shop."), { statusCode: 404 });
-
       let subtotalPaise = 0;
       let gstPaise = 0;
       const resolvedItems = [];
@@ -459,7 +452,6 @@ export async function createPurchase({ shopId, actorId, supplierId, items, amoun
       const totalPaise = subtotalPaise + gstPaise;
       assertSafeInvoiceTotal(totalPaise);
       if (amountPaidPaise > totalPaise) throw Object.assign(new Error("Amount paid cannot exceed purchase total."), { statusCode: 422 });
-
       supplier.outstandingPaise += totalPaise - amountPaidPaise;
       await supplier.save({ session });
       const [transaction] = await Transaction.create([{
@@ -529,7 +521,6 @@ export async function createReturn({ shopId, actorId, transactionId, items, paym
       if (original.status !== "Completed") {
         throw Object.assign(new Error("This transaction is no longer available for returns."), { statusCode: 409 });
       }
-
       let returnItems = [];
       let amountPaise = 0;
       let gstPaise = 0;
@@ -537,7 +528,6 @@ export async function createReturn({ shopId, actorId, transactionId, items, paym
       let invoice = null;
       const stockUpdates = [];
       const invoiceLineUpdates = [];
-
       if (original.type === "Cash Sale") {
         invoice = await Invoice.findOne({
           shop: shopId,
@@ -683,7 +673,6 @@ export async function createReturn({ shopId, actorId, transactionId, items, paym
         result = returnTransaction;
         return;
       }
-
       const supplier = await Supplier.findOne({ _id: original.supplier, shop: shopId }).session(session);
       if (!supplier) throw Object.assign(new Error("The purchase supplier is unavailable."), { statusCode: 404 });
       const movements = await StockMovement.find({
@@ -939,7 +928,6 @@ async function updateBillItems({ transaction, shopId, actorId, items, session })
   if (productById.size !== new Set(productIds).size) {
     throw Object.assign(new Error("One or more selected products are unavailable in this shop."), { statusCode: 404 });
   }
-
   let subtotalPaise = 0;
   let gstPaise = 0;
   const updatedItems = items.map((item) => {
@@ -973,7 +961,6 @@ async function updateBillItems({ transaction, shopId, actorId, items, session })
   });
   const totalPaise = subtotalPaise + gstPaise;
   assertSafeInvoiceTotal(totalPaise);
-
   if (transaction.type === "Cash Sale") {
     const invoice = await Invoice.findOne({
       shop: shopId,
@@ -987,7 +974,6 @@ async function updateBillItems({ transaction, shopId, actorId, items, session })
     if (totalPaise < invoice.amountPaidPaise) {
       throw Object.assign(new Error("The edited total cannot be less than the amount already paid."), { statusCode: 422 });
     }
-
     const oldQuantities = new Map();
     for (const item of invoice.items) {
       const key = String(item.product);
@@ -1036,7 +1022,6 @@ async function updateBillItems({ transaction, shopId, actorId, items, session })
         }], { session });
       }
     }
-
     if (invoice.customer) {
       const customer = await Customer.findOne({ _id: invoice.customer, shop: shopId }).session(session);
       if (!customer) throw Object.assign(new Error("The sale customer is unavailable."), { statusCode: 404 });
@@ -1057,7 +1042,6 @@ async function updateBillItems({ transaction, shopId, actorId, items, session })
       invoice.amountPaidPaise = totalPaise;
       transaction.amountPaidPaise = totalPaise;
     }
-
     invoice.items = updatedItems.map((item) => ({
       product: item.product,
       name: item.name,
@@ -1094,7 +1078,6 @@ async function updateBillItems({ transaction, shopId, actorId, items, session })
     }
     supplier.outstandingPaise += balanceChange;
     await supplier.save({ session });
-
     const oldQuantities = new Map(movements.map((movement) => [String(movement.product), movement.quantity]));
     const movementByProduct = new Map(movements.map((movement) => [String(movement.product), movement]));
     const newQuantities = new Map(updatedItems.map((item) => [String(item.product), item.quantity]));
@@ -1134,7 +1117,6 @@ async function updateBillItems({ transaction, shopId, actorId, items, session })
       }
     }
   }
-
   transaction.items = updatedItems;
   transaction.amountPaise = totalPaise;
   transaction.gstPaise = gstPaise;
@@ -1150,12 +1132,10 @@ export async function updateCashbookEntry({ shopId, actorId, transactionId, tran
       if (transaction.status !== "Completed") {
         throw Object.assign(new Error("Only completed transactions can be edited."), { statusCode: 409 });
       }
-
       const supportedTypes = ["Cash Sale", "Purchase", "Payment Received", "Supplier Payment", "Expense"];
       if (!supportedTypes.includes(transaction.type)) {
         throw Object.assign(new Error("This cashbook entry cannot be edited."), { statusCode: 422 });
       }
-
       const amountIsPaidPortion = ["Cash Sale", "Purchase"].includes(transaction.type);
       const currentAmountPaise = amountIsPaidPortion
         ? transaction.amountPaidPaise || 0
@@ -1167,7 +1147,6 @@ export async function updateCashbookEntry({ shopId, actorId, transactionId, tran
         (nextPaymentMethod === "Credit" && amountPaise > 0)) {
         throw Object.assign(new Error("Enter a valid payment amount and account."), { statusCode: 422 });
       }
-
       const before = {
         transactionDate: transaction.transactionDate,
         description: transaction.description,
@@ -1175,7 +1154,6 @@ export async function updateCashbookEntry({ shopId, actorId, transactionId, tran
         amountPaidPaise: transaction.amountPaidPaise,
         paymentMethod: transaction.paymentMethod,
       };
-
       if (transaction.type === "Cash Sale") {
         const invoice = await Invoice.findOne({ shop: shopId, transaction: transaction._id }).session(session);
         if (!invoice) throw Object.assign(new Error("The invoice for this cashbook entry could not be found."), { statusCode: 404 });
@@ -1216,7 +1194,6 @@ export async function updateCashbookEntry({ shopId, actorId, transactionId, tran
         }
         invoice.paymentMethod = nextPaymentMethod;
         await invoice.save({ session });
-
         const payment = customer
           ? await Payment.findOne({ shop: shopId, transaction: transaction._id, partyType: "Customer" }).session(session)
           : null;
@@ -1271,7 +1248,6 @@ export async function updateCashbookEntry({ shopId, actorId, transactionId, tran
           status: "Completed",
         }).session(session);
         if (!payment) throw Object.assign(new Error("The linked payment record could not be found."), { statusCode: 409 });
-
         if (amountChanged) {
           const nextOutstandingPaise = customer.outstandingPaise + currentAmountPaise - amountPaise;
           if (nextOutstandingPaise < 0) {
@@ -1280,7 +1256,6 @@ export async function updateCashbookEntry({ shopId, actorId, transactionId, tran
           if (customer.creditLimitPaise > 0 && nextOutstandingPaise > customer.creditLimitPaise) {
             throw Object.assign(new Error("This change would exceed the customer's credit limit."), { statusCode: 422 });
           }
-
           const allocations = (payment.allocations || []).map((allocation) => ({
             invoice: allocation.invoice,
             amountPaise: allocation.amountPaise,
@@ -1375,12 +1350,10 @@ export async function updateCashbookEntry({ shopId, actorId, transactionId, tran
         expense.description = description;
         await expense.save({ session });
       }
-
       transaction.transactionDate = new Date(transactionDate);
       transaction.description = description;
       transaction.paymentMethod = nextPaymentMethod;
       await transaction.save({ session });
-
       if (transaction.type === "Cash Sale") {
         await Invoice.updateOne(
           { shop: shopId, transaction: transaction._id },
@@ -1388,7 +1361,6 @@ export async function updateCashbookEntry({ shopId, actorId, transactionId, tran
           { session },
         );
       }
-
       await audit(session, {
         shop: shopId,
         actor: actorId,
@@ -1423,7 +1395,6 @@ export async function updateTransactionMetadata({ shopId, actorId, transactionId
       if (transaction.status !== "Completed") {
         throw Object.assign(new Error("Only completed transactions can be edited."), { statusCode: 409 });
       }
-
       const before = {
         transactionDate: transaction.transactionDate,
         description: transaction.description,
@@ -1434,7 +1405,6 @@ export async function updateTransactionMetadata({ shopId, actorId, transactionId
       transaction.transactionDate = new Date(transactionDate);
       transaction.description = description;
       await transaction.save({ session });
-
       if (transaction.type === "Expense") {
         await Expense.updateOne(
           { shop: shopId, transaction: transaction._id },
@@ -1449,7 +1419,6 @@ export async function updateTransactionMetadata({ shopId, actorId, transactionId
           { session },
         );
       }
-
       await audit(session, {
         shop: shopId,
         actor: actorId,
@@ -1490,7 +1459,6 @@ export async function reverseTransaction({ shopId, actorId, transactionId, ipAdd
           throw Object.assign(new Error("Reverse all item returns before reversing the original sale or purchase."), { statusCode: 422 });
         }
       }
-
       if (original.customer) {
         const customer = await Customer.findOne({ _id: original.customer, shop: shopId }).session(session);
         if (customer) {
@@ -1592,7 +1560,6 @@ export async function reverseTransaction({ shopId, actorId, transactionId, ipAdd
           await supplier.save({ session });
         }
       }
-
       if (["Cash Sale", "Purchase", "Sales Return", "Purchase Return"].includes(original.type)) {
         const movements = await StockMovement.find({ shop: shopId, transaction: original._id }).session(session);
         if (original.type === "Purchase Return") {
@@ -1658,7 +1625,6 @@ export async function reverseTransaction({ shopId, actorId, transactionId, ipAdd
           }], { session });
         }
       }
-
       original.status = "Reversed";
       await original.save({ session });
       await Payment.updateMany({ shop: shopId, transaction: original._id }, { $set: { status: "Reversed" } }, { session });
@@ -1691,6 +1657,34 @@ export async function reverseTransaction({ shopId, actorId, transactionId, ipAdd
       result = reversal;
     });
     return result;
+  } finally {
+    await session.endSession();
+  }
+}
+
+export async function deleteTransaction({ shopId, actorId, transactionId, ipAddress }) {
+  const reversal = await reverseTransaction({ shopId, actorId, transactionId, ipAddress });
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const originalId = reversal.reversalOf;
+      await Invoice.deleteMany({ shop: shopId, transaction: originalId }).session(session);
+      await Payment.deleteMany({ shop: shopId, transaction: originalId }).session(session);
+      await StockMovement.deleteMany({ shop: shopId, transaction: originalId }).session(session);
+      await Transaction.deleteOne({ _id: reversal._id, shop: shopId }).session(session);
+      await Transaction.deleteOne({ _id: originalId, shop: shopId }).session(session);
+      await audit(session, {
+        shop: shopId,
+        actor: actorId,
+        action: "TRANSACTION_DELETED",
+        entityType: "Transaction",
+        entityId: originalId,
+        before: { status: "Reversed" },
+        after: { status: "Deleted" },
+        ipAddress,
+      });
+    });
+    return { deletedId: transactionId };
   } finally {
     await session.endSession();
   }
