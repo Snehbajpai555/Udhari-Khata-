@@ -12,8 +12,15 @@ const emptyForm = { name: '', phone: '', address: '', accountType: 'Debtor', cat
 
 const initials = (name) => name.split(/\s+/).slice(0, 2).map((word) => word[0]).join('').toUpperCase()
 
+// Balance for one transaction: what is still owed after payments and returns.
+const getTransactionBalance = (row) => {
+  if (row.type === 'Sales Return' || row.type === 'Purchase Return') return 0
+  return Math.max((row.amountPaise || 0) - (row.amountPaidPaise || 0) - (row.returnedPaise || 0), 0)
+}
+
 export default function Customers() {
   const [customers, setCustomers] = useState([])
+  const [transactions, setTransactions] = useState([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [search, setSearch] = useState('')
@@ -29,7 +36,7 @@ export default function Customers() {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })
-    const message = `Namaste ${customer.name}, Udhari Khata se reminder hai. Aapka ₹${amount} udhaar baki hai. Kripya jald payment kar dein. Dhanyavaad!`
+    const message = `Hello ${customer.name}, this is a payment reminder from your shop account. Your outstanding balance is ₹${amount}. Please make the payment at your earliest convenience. Thank you!`
     const url = createWhatsAppUrl(customer.phone, message)
     if (!url) {
       setToast('Phone number not available')
@@ -41,8 +48,12 @@ export default function Customers() {
   const loadCustomers = async () => {
     setLoadError('')
     try {
-      const result = await apiGet('/api/customers?limit=100')
-      setCustomers(result.data)
+      const [customerResult, transactionResult] = await Promise.all([
+        apiGet('/api/customers?limit=100'),
+        apiGet('/api/transactions?limit=100'),
+      ])
+      setCustomers(customerResult.data)
+      setTransactions(transactionResult.data || [])
     } catch (error) {
       setLoadError(error.message)
     } finally {
@@ -52,8 +63,15 @@ export default function Customers() {
 
   useEffect(() => {
     let active = true
-    apiGet('/api/customers?limit=100')
-      .then((result) => { if (active) setCustomers(result.data) })
+    Promise.all([
+      apiGet('/api/customers?limit=100'),
+      apiGet('/api/transactions?limit=100'),
+    ])
+      .then(([customerResult, transactionResult]) => {
+        if (!active) return
+        setCustomers(customerResult.data)
+        setTransactions(transactionResult.data || [])
+      })
       .catch((error) => { if (active) setLoadError(error.message) })
       .finally(() => { if (active) setLoading(false) })
     return () => { active = false }
@@ -65,20 +83,51 @@ export default function Customers() {
     return () => clearTimeout(timer)
   }, [toast])
 
-  const filtered = useMemo(() => customers.filter((customer) =>
+  // FIX: Recalculate Outstanding from live Credit Given transactions.
+  // This keeps Customers, Transactions, and Dashboard in sync, even if the
+  // stored customer balance was not updated when a sale type changed.
+  const outstandingByCustomerId = useMemo(() => {
+    const map = new Map()
+    for (const row of transactions) {
+      if (row.type !== 'Credit Given') continue
+      const customerId = String(row.customer?._id || row.customer || '')
+      if (!customerId) continue
+      map.set(customerId, (map.get(customerId) || 0) + getTransactionBalance(row))
+    }
+    return map
+  }, [transactions])
+
+  // Use the recalculated balance when transaction data exists for a customer.
+  // Fall back to the stored balance for customers with opening balances only.
+  const customersWithLiveOutstanding = useMemo(() => customers.map((customer) => {
+    const liveOutstanding = outstandingByCustomerId.get(String(customer._id))
+    const hasCreditTransactions = transactions.some(
+      (row) => String(row.customer?._id || row.customer || '') === String(customer._id)
+    )
+    return {
+      ...customer,
+      outstandingPaise: hasCreditTransactions
+        ? (liveOutstanding || 0) + (customer.openingBalancePaise || 0)
+        : customer.outstandingPaise,
+    }
+  }), [customers, outstandingByCustomerId, transactions])
+
+  const filtered = useMemo(() => customersWithLiveOutstanding.filter((customer) =>
     (category === 'All' || customer.category === category) &&
     `${customer.name} ${customer.phone} ${customer.address}`.toLowerCase().includes(search.toLowerCase())
-  ), [category, customers, search])
+  ), [category, customersWithLiveOutstanding, search])
 
-  const outstanding = customers.reduce((sum, customer) => sum + customer.outstandingPaise, 0)
-  const overdue = customers.filter((customer) => customer.outstandingPaise >= 75000).length
+  // FIX: Total is now the sum of the corrected per-customer balances,
+  // so the header total always matches the sum of the list below it.
+  const outstanding = customersWithLiveOutstanding.reduce((sum, customer) => sum + (customer.outstandingPaise || 0), 0)
+  const overdue = customersWithLiveOutstanding.filter((customer) => (customer.outstandingPaise || 0) >= 75000).length
 
   const openAdd = () => setDialog({ ...emptyForm })
   const openEdit = (customer) => setDialog({
     id: customer._id,
     ...customer,
     accountType: customer.accountType || 'Debtor',
-    creditLimit: String(customer.creditLimitPaise / 100),
+    creditLimit: String((customer.creditLimitPaise || 0) / 100),
   })
 
   const saveParty = (event) => {
@@ -164,14 +213,14 @@ export default function Customers() {
     <AppLayout title="Customers · Debtors" subtitle="Debtors are customers who owe money to your shop">
       <div className="space-y-6">
         <PageHeader
-          eyebrow="Customer Khata"
+          eyebrow="Customer Ledger"
           title="Customers"
           description="Track debtor balances, contacts and payment follow-ups."
           actions={<button type="button" onClick={openAdd} className="inline-flex items-center gap-2 rounded-lg bg-[#172B4D] px-4 py-2.5 text-sm font-bold text-white"><Plus size={16} /> Add customer</button>}
         />
 
         <section className="grid gap-4 sm:grid-cols-3">
-          <MetricCard label="Customers" value={String(customers.length)} caption="Active customer accounts" icon={Users} />
+          <MetricCard label="Customers" value={String(customersWithLiveOutstanding.length)} caption="Active customer accounts" icon={Users} />
           <MetricCard label="Debtor balance" value={money(outstanding)} caption="Amount customers owe your shop" />
           <MetricCard label="High balances" value={String(overdue)} caption="Accounts needing follow-up" />
         </section>
@@ -204,7 +253,7 @@ export default function Customers() {
                       <td className="px-4 py-4"><span className="rounded-full bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-700">{customer.accountType || 'Debtor'}</span></td>
                       <td className="px-4 py-4"><span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">{customer.category}</span></td>
                       <td className="px-4 py-4 text-slate-600">{customer.phone}</td>
-                      <td className="px-4 py-4"><p className={`font-bold ${customer.outstandingPaise ? 'text-red-600' : 'text-green-700'}`}>{money(customer.outstandingPaise)}</p><p className="mt-0.5 text-xs text-slate-400">Limit {money(customer.creditLimitPaise)}</p></td>
+                      <td className="px-4 py-4"><p className={`font-bold ${customer.outstandingPaise ? 'text-red-600' : 'text-green-700'}`}>{money(customer.outstandingPaise || 0)}</p><p className="mt-0.5 text-xs text-slate-400">Limit {money(customer.creditLimitPaise || 0)}</p></td>
                       <td className="px-4 py-4 text-slate-600">{customer.updatedAt?.slice(0, 10) || '—'}</td>
                       <td className="px-5 py-4"><div className="flex justify-end gap-1"><button type="button" onClick={() => sendWhatsAppReminder(customer)} className="rounded-lg p-2 text-green-600 hover:bg-green-50" aria-label={`WhatsApp reminder to ${customer.name}`}><MessageCircle size={16} /></button><button type="button" onClick={() => openEdit(customer)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label={`Edit ${customer.name}`}><Pencil size={16} /></button><button type="button" onClick={() => exportStatement(customer)} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100" aria-label={`Export statement for ${customer.name}`}><Download size={16} /></button><button type="button" onClick={() => deleteCustomer(customer)} className="rounded-lg p-2 text-slate-500 hover:bg-red-50 hover:text-red-600" aria-label={`Delete ${customer.name}`}><Trash2 size={16} /></button></div></td>
                     </tr>
@@ -240,9 +289,9 @@ export default function Customers() {
         <div className="fixed inset-0 z-[85] flex justify-end bg-slate-950/30" onMouseDown={(event) => event.target === event.currentTarget && setProfile(null)}>
           <aside className="h-full w-full max-w-md overflow-y-auto bg-white p-6 shadow-2xl">
             <div className="flex items-start justify-between"><div className="flex items-center gap-3"><span className="flex h-12 w-12 items-center justify-center rounded-full bg-[#E9F5F3] text-sm font-bold text-[#159A8A]">{initials(profile.name)}</span><div><h2 className="font-bold text-[#172B4D]">{profile.name}</h2><p className="mt-1 text-sm text-slate-500">{profile.category} customer</p></div></div><button type="button" onClick={() => setProfile(null)} className="rounded-lg p-2 text-slate-400"><X size={18} /></button></div>
-            <div className="mt-6 rounded-xl border border-slate-200 p-4"><p className="text-xs font-bold uppercase tracking-wide text-slate-400">Customer owes your shop</p><p className="mt-2 text-2xl font-bold text-red-600">{money(profile.outstandingPaise)}</p><p className="mt-2 text-xs text-slate-500">Credit limit {money(profile.creditLimitPaise)}</p></div>
+            <div className="mt-6 rounded-xl border border-slate-200 p-4"><p className="text-xs font-bold uppercase tracking-wide text-slate-400">Customer owes your shop</p><p className="mt-2 text-2xl font-bold text-red-600">{money(profile.outstandingPaise || 0)}</p><p className="mt-2 text-xs text-slate-500">Credit limit {money(profile.creditLimitPaise || 0)}</p></div>
             <dl className="mt-5 space-y-4 text-sm"><div><dt className="text-slate-400">Phone</dt><dd className="mt-1 font-semibold text-slate-700">{profile.phone}</dd></div><div><dt className="text-slate-400">Address</dt><dd className="mt-1 font-semibold text-slate-700">{profile.address || '—'}</dd></div></dl>
-            <div className="mt-6 flex items-center justify-between"><h3 className="font-bold text-[#172B4D]">Khata ledger</h3><button type="button" onClick={() => exportStatement(profile)} className="text-xs font-bold text-[#159A8A]">Export CSV</button></div>
+            <div className="mt-6 flex items-center justify-between"><h3 className="font-bold text-[#172B4D]">Account Ledger</h3><button type="button" onClick={() => exportStatement(profile)} className="text-xs font-bold text-[#159A8A]">Export CSV</button></div>
             {ledgerLoading ? <p className="mt-3 text-sm text-slate-500">Loading ledger…</p> : ledger.length ? <div className="mt-3 divide-y divide-slate-100">{ledger.map((entry) => <div key={entry._id} className="py-3"><div className="flex justify-between gap-3"><p className="font-semibold text-slate-700">{entry.type}</p><p className="font-bold text-[#172B4D]">{money(entry.amountPaise)}</p></div><p className="mt-1 text-xs text-slate-500">{entry.transactionDate?.slice(0, 10)} · {entry.reference}</p></div>)}</div> : <p className="mt-3 text-sm text-slate-500">No ledger activity yet.</p>}
             <button type="button" onClick={() => sendWhatsAppReminder(profile)} className="mt-5 w-full rounded-lg bg-green-600 px-3 py-2.5 text-sm font-bold text-white hover:bg-green-700">Send WhatsApp Reminder</button>
           </aside>
