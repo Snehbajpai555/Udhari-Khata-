@@ -189,6 +189,7 @@ export default function Reports() {
   const [dailySalesPage, setDailySalesPage] = useState(1)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [outstandingTotalPaise, setOutstandingTotalPaise] = useState(null)
 
   const hasDateRange = report !== 'Balance sheet' && Boolean(
     detailTypes[report] !== 'customer-outstanding' &&
@@ -204,6 +205,8 @@ export default function Reports() {
   const hasDailyBreakdown = ['Daily sales', 'Monthly sales'].includes(report) &&
     ['Sales', 'GST collected', 'Payments received'].includes(selectedMetric)
   const shouldLoadReportDetails = Boolean(detailType) && (
+    report === 'Customer outstanding' ||
+    report === 'Supplier outstanding' ||
     report === 'Balance sheet' ||
     (report === 'Product performance' && selectedMetric === 'Sales') ||
     selectedMetric === report
@@ -271,6 +274,35 @@ export default function Reports() {
     return () => { active = false }
   }, [activityPage, activityTypesKey, dailySalesPage, detailType, from, hasDateRange, hasDailyBreakdown, invalidDateRange, page, report, selectedMetric, shouldLoadReportDetails, to, voucherTypeKey])
 
+  useEffect(() => {
+    let active = true
+    const isOutstanding = detailType === 'customer-outstanding' || detailType === 'supplier-outstanding'
+    if (!isOutstanding) {
+      setOutstandingTotalPaise(null)
+      return () => { active = false }
+    }
+    const loadTotal = async () => {
+      try {
+        let total = 0
+        let currentPage = 1
+        let totalPages = 1
+        do {
+          const params = new URLSearchParams({ type: detailType, page: String(currentPage) })
+          const result = await apiGet(`/api/reports/details?${params}`)
+          const rows = result?.data || []
+          total += rows.reduce((sum, row) => sum + (row.outstandingPaise || 0), 0)
+          totalPages = result?.pagination?.pages || 1
+          currentPage += 1
+        } while (currentPage <= totalPages)
+        if (active) setOutstandingTotalPaise(total)
+      } catch (e) {
+        if (active) setOutstandingTotalPaise(null)
+      }
+    }
+    loadTotal()
+    return () => { active = false }
+  }, [detailType, report, from, to])
+
   const selectReport = (nextReport) => {
     setLoading(true)
     setError('')
@@ -278,6 +310,7 @@ export default function Reports() {
     setActivityPage(1)
     setDailySalesPage(1)
     setSelectedMetric('')
+    setOutstandingTotalPaise(null)
     setReport(nextReport)
     const [nextFrom, nextTo] = rangeFor(nextReport)
     setFrom(nextFrom)
@@ -292,6 +325,13 @@ export default function Reports() {
     setActivityPage(1)
     setDailySalesPage(1)
   }
+
+  const customerOutstandingTotal = report === 'Customer outstanding'
+    ? (outstandingTotalPaise ?? details.reduce((s, r) => s + (r.outstandingPaise || 0), 0))
+    : (summary?.customerOutstandingPaise || 0)
+  const supplierOutstandingTotal = report === 'Supplier outstanding'
+    ? (outstandingTotalPaise ?? details.reduce((s, r) => s + (r.outstandingPaise || 0), 0))
+    : (summary?.supplierOutstandingPaise || 0)
 
   const metricRows = () => {
     if (!summary) return []
@@ -338,8 +378,8 @@ export default function Reports() {
         ['Total opening investment', money(balanceSheet.openingInvestmentPaise)],
         ['All-time net cash movement', money(balanceSheet.cashMovementPaise)],
       ] : [],
-      'Customer outstanding': [['Total customer outstanding', money(summary.customerOutstandingPaise)]],
-      'Supplier outstanding': [['Total supplier outstanding', money(summary.supplierOutstandingPaise)]],
+      'Customer outstanding': [['Total customer outstanding', money(customerOutstandingTotal)]],
+      'Supplier outstanding': [['Total supplier outstanding', money(supplierOutstandingTotal)]],
       'Product performance': [['Sales including GST', money(summary.salesPaise)], ['GST collected', money(summary.gstCollectedPaise)]],
       'Inventory valuation': [['Inventory valuation at purchase cost', money(summary.inventoryValuationPaise)]],
     }
@@ -500,9 +540,9 @@ export default function Reports() {
         ...balanceSheet.liabilities.map((item) => [item.label, money(item.amountPaise), item.description]),
       ]
     } else if (report === 'Customer outstanding') {
-      cards = [['Customer outstanding', money(summary.customerOutstandingPaise), `${summary.customerCount} customer accounts`]]
+      cards = [['Customer outstanding', money(customerOutstandingTotal), `${details.length} customer accounts shown · total from list`]]
     } else if (report === 'Supplier outstanding') {
-      cards = [['Supplier outstanding', money(summary.supplierOutstandingPaise), `${summary.supplierCount} supplier accounts`]]
+      cards = [['Supplier outstanding', money(supplierOutstandingTotal), `${details.length} supplier accounts shown · total from list`]]
     } else if (report === 'Product performance') {
       cards = [['Sales', money(summary.salesPaise), 'Completed sales in selected period'], ['GST collected', money(summary.gstCollectedPaise), 'Tax charged on completed sales']]
     } else {
@@ -533,7 +573,7 @@ export default function Reports() {
     }
     : null
   const showReportDetailTable = (
-    (['Customer outstanding', 'Supplier outstanding', 'Inventory valuation'].includes(report) && selectedMetric === report) ||
+    (['Customer outstanding', 'Supplier outstanding', 'Inventory valuation'].includes(report)) ||
     (report === 'Product performance' && selectedMetric === 'Sales') ||
     (report === 'Balance sheet' && Boolean(detailType))
   )
@@ -580,7 +620,7 @@ export default function Reports() {
           <div className="space-y-4">
             {hasDateRange ? <div className="grid gap-3 rounded-xl border border-slate-200 bg-white p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
               <label className="text-xs font-bold text-slate-500">From date<input type="date" value={from} onChange={(event) => { setLoading(true); setError(''); setPage(1); setActivityPage(1); setDailySalesPage(1); setFrom(event.target.value) }} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700" /></label>
-              <label className="text-xs font-bold text-slate-500">To date<input type="date" value={to} onChange={(event) => { setLoading(true); setError(''); setPage(1); setActivityPage(1); setDailySalesPage(1); setTo(event.target.value) }} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700" /></label>
+              <label className="text-xs font-bold text-slate-500">To date<input type="date" value={to} onChange={(event) => { setLoading(true); setError(''); setPage(1); setActivityPage(1); setDailySalesPage(1); setTo(event.target.value) }} className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-600" /></label>
               <button type="button" onClick={() => { setLoading(true); setError(''); setPage(1); setActivityPage(1); setDailySalesPage(1); setFrom(''); setTo('') }} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-600">All dates</button>
             </div> : <p className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-500">Showing current balances and stock levels.</p>}
             {invalidDateRange ? <div role="alert" className="rounded-xl border border-red-200 bg-white p-8 text-center"><p className="font-semibold text-red-600">The start date must be on or before the end date.</p></div> : loading ? <div className="rounded-xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500">Loading report…</div> : error ? <div role="alert" className="rounded-xl border border-red-200 bg-white p-8 text-center"><p className="font-semibold text-red-600">{error}</p></div> : summary && <>
@@ -627,7 +667,7 @@ export default function Reports() {
                 <div>
                   <h3 className="font-bold text-[#172B4D]">Liabilities and equity</h3>
                   <div className="mt-3 space-y-2">
-                    {balanceSheet.liabilities.map((item) => <button key={item.key} type="button" onClick={() => selectMetric(item.label)} className="flex w-full items-start justify-between gap-4 rounded-lg border border-slate-100 p-3 text-left hover:border-[#159A8A] hover:bg-[#F7FBFA]">
+                    {balanceSheet.liabilities.map((item) => <button key={item.key} type="button" onClick={() => selectMetric(item.label)} className="flex w-full justify-between gap-4 rounded-lg border border-slate-100 p-3 text-left hover:border-[#159A8A] hover:bg-[#F7FBFA]">
                       <span><span className="block text-sm font-semibold text-slate-700">{item.label}</span><span className="mt-1 block text-xs text-slate-500">{item.description}</span></span>
                       <span className="shrink-0 text-sm font-bold text-[#172B4D]">{money(item.amountPaise)}</span>
                     </button>)}
