@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ArrowDownLeft,
@@ -41,9 +41,18 @@ const compactMoney = (paise) => {
   return `${prefix}${Math.round(absolute)}`
 }
 
+// Balance still owed on one transaction after payments and returns.
+// Cash Sale + Credit Given both count. Sales Return reduces it.
+const getTransactionBalance = (row) => {
+  if (row.type === 'Sales Return' || row.type === 'Purchase Return') return 0
+  if (row.invoiceSummary && typeof row.invoiceSummary.balancePaise === 'number') {
+    return Math.max(row.invoiceSummary.balancePaise, 0)
+  }
+  return Math.max((row.amountPaise || 0) - (row.amountPaidPaise || 0) - (row.returnedPaise || 0), 0)
+}
+
 const ActivitySparkline = ({ data, color, label }) => {
   if (!data.length) return <p className="text-[10px] text-slate-400">Trend unavailable</p>
-
   const width = 120
   const height = 34
   const inset = 3
@@ -58,15 +67,8 @@ const ActivitySparkline = ({ data, color, label }) => {
   })
   const line = points.map(({ x, y }) => `${x},${y}`).join(' ')
   const area = `${inset},${height - inset} ${line} ${width - inset},${height - inset}`
-
   return (
-    <svg
-      viewBox={`0 0 ${width} ${height}`}
-      className="h-8 w-full overflow-visible"
-      role="img"
-      aria-label={`${label} over the last seven days`}
-      preserveAspectRatio="none"
-    >
+    <svg viewBox={`0 0 ${width} ${height}`} className="h-8 w-full overflow-visible" role="img" aria-label={`${label} over the last seven days`} preserveAspectRatio="none">
       <title>{`${label} over the last seven days`}</title>
       <polygon points={area} fill={color} fillOpacity="0.1" />
       <polyline points={line} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -98,7 +100,6 @@ const DashboardMetric = ({ label, value, icon: Icon, tone, chartData, chartLabel
     violet: '#7356C9',
     cyan: '#278A9C',
   }
-
   return (
     <article className="group min-w-0 rounded-xl border border-slate-200/80 bg-white p-4 shadow-[0_5px_18px_rgba(27,45,73,0.04)] transition duration-200 hover:-translate-y-0.5 hover:shadow-[0_12px_26px_rgba(27,45,73,0.08)] sm:p-5">
       <div className="flex items-start justify-between gap-3">
@@ -128,7 +129,6 @@ const DashboardMetric = ({ label, value, icon: Icon, tone, chartData, chartLabel
 const OutstandingSummary = ({ receivablePaise, payablePaise, loading }) => {
   const total = receivablePaise + payablePaise
   const receivableShare = total > 0 ? (receivablePaise / total) * 100 : 0
-
   return (
     <article className="rounded-xl border border-slate-200/80 bg-white p-5 shadow-[0_5px_18px_rgba(27,45,73,0.04)]">
       <div className="flex items-center justify-between gap-3">
@@ -198,7 +198,6 @@ const SalesTrendChart = ({ rows, loading, error, period }) => {
     return { x, y: Math.min(y, zeroY), height: Math.max(Math.abs(zeroY - y), value ? 1 : 0) }
   }
   const dateLabel = (value) => new Date(`${value}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
-
   return (
     <article className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_8px_24px_rgba(27,45,73,0.04)]">
       <div className="flex flex-col justify-between gap-4 border-b border-slate-100 px-5 py-5 sm:flex-row sm:items-start sm:px-6">
@@ -228,12 +227,7 @@ const SalesTrendChart = ({ rows, loading, error, period }) => {
             <p className="mt-1 text-xs text-slate-400">Recorded sales and collections will appear here.</p>
           </div>
         ) : (
-          <svg
-            viewBox={`0 0 ${width} ${height}`}
-            className="h-[270px] w-full overflow-visible"
-            role="img"
-            aria-label={`Daily sales and money received chart for ${period}`}
-          >
+          <svg viewBox={`0 0 ${width} ${height}`} className="h-[270px] w-full overflow-visible" role="img" aria-label={`Daily sales and money received chart for ${period}`}>
             {[0, 1, 2, 3, 4].map((line) => {
               const y = padding.top + (plotHeight / 4) * line
               const value = maxValue - (valueSpan / 4) * line
@@ -279,6 +273,7 @@ export const Dashboard = () => {
   const [period, setPeriod] = useState('Today')
   const [summary, setSummary] = useState(null)
   const [activity, setActivity] = useState([])
+  const [allTransactions, setAllTransactions] = useState([])
   const [dailySales, setDailySales] = useState([])
   const [dailySummaries, setDailySummaries] = useState([])
   const [financialPosition, setFinancialPosition] = useState(null)
@@ -289,6 +284,8 @@ export const Dashboard = () => {
   const [trendError, setTrendError] = useState('')
   const [sparklineError, setSparklineError] = useState('')
   const [refreshKey, setRefreshKey] = useState(0)
+  // FIX: Outstanding from same source as Reports (details API) so Dashboard == Reports
+  const [outstandingTotals, setOutstandingTotals] = useState({ receivable: null, payable: null })
   const today = new Date().toLocaleDateString('en-IN', {
     weekday: 'long',
     day: 'numeric',
@@ -325,6 +322,7 @@ export const Dashboard = () => {
         return Promise.all([
           canReports ? apiGet(`/api/reports/summary?from=${from}&to=${to}`) : Promise.resolve(null),
           canTransactions ? apiGet('/api/transactions?limit=5') : Promise.resolve(null),
+          canTransactions ? apiGet('/api/transactions?limit=100') : Promise.resolve(null),
           trendRequest,
           productRequest,
           positionRequest,
@@ -332,9 +330,10 @@ export const Dashboard = () => {
       })
       .then((results) => {
         if (!active || !results) return
-        const [report, transactions, trend, products, position] = results
+        const [report, transactions, all, trend, products, position] = results
         setSummary(report?.data || null)
         setActivity(transactions?.data || [])
+        setAllTransactions(all?.data || [])
         setDailySales(trend.data)
         setTrendError(trend.error)
         setTopProducts(products?.data || [])
@@ -345,16 +344,40 @@ export const Dashboard = () => {
     return () => { active = false }
   }, [canReports, canTransactions, period, refreshKey])
 
+  // FIX: Fetch outstanding totals from Reports details API (same as Reports page)
+  // This is pre-calculated, no click needed. Matches Balance Sheet.
   useEffect(() => {
     if (!canReports) return undefined
+    let active = true
+    const loadOne = async (type) => {
+      let total = 0
+      let currentPage = 1
+      let totalPages = 1
+      do {
+        const result = await apiGet(`/api/reports/details?type=${type}&page=${currentPage}`)
+        const rows = result?.data || []
+        total += rows.reduce((sum, row) => sum + (row.outstandingPaise || 0), 0)
+        totalPages = result?.pagination?.pages || 1
+        currentPage += 1
+      } while (currentPage <= totalPages)
+      return total
+    }
+    Promise.all([loadOne('customer-outstanding'), loadOne('supplier-outstanding')])
+      .then(([receivable, payable]) => {
+        if (active) setOutstandingTotals({ receivable, payable })
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [canReports, refreshKey])
 
+  useEffect(() => {
+    if (!canReports) return undefined
     let active = true
     const todayDate = new Date()
     const days = Array.from({ length: 7 }, (_, index) => {
       const date = new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate() - 6 + index)
       return dateKey(date)
     })
-
     Promise.resolve()
       .then(() => {
         if (!active) return null
@@ -371,9 +394,37 @@ export const Dashboard = () => {
       .finally(() => {
         if (active) setSparklineLoading(false)
       })
-
     return () => { active = false }
   }, [canReports, refreshKey])
+
+  // FIX: Priority 1 = Reports details total (same as Reports page)
+  // Priority 2 = Balance Sheet (Customer receivables / Supplier payables)
+  // Priority 3 = Live Transactions (Cash Sale + Credit Given - Payments)
+  const liveReceivablePaise = useMemo(
+    () => allTransactions
+      .filter((row) => row.type === 'Cash Sale' || row.type === 'Credit Given')
+      .reduce((sum, row) => sum + getTransactionBalance(row), 0),
+    [allTransactions]
+  )
+  const livePayableGross = useMemo(
+    () => allTransactions
+      .filter((row) => row.type === 'Purchase')
+      .reduce((sum, row) => sum + getTransactionBalance(row), 0),
+    [allTransactions]
+  )
+  const supplierPaymentsPaise = useMemo(
+    () => allTransactions
+      .filter((row) => row.type === 'Supplier Payment')
+      .reduce((sum, row) => sum + (row.amountPaise || 0), 0),
+    [allTransactions]
+  )
+  const livePayablePaise = Math.max(livePayableGross - supplierPaymentsPaise, 0)
+
+  const balanceReceivable = financialPosition?.assets?.find((item) => /customer|receiv/i.test(item.label || ''))?.amountPaise
+  const balancePayable = financialPosition?.liabilities?.find((item) => /supplier|payab/i.test(item.label || ''))?.amountPaise
+
+  const receivablePaise = outstandingTotals.receivable ?? balanceReceivable ?? (allTransactions.length ? liveReceivablePaise : (summary?.customerOutstandingPaise || 0))
+  const payablePaise = outstandingTotals.payable ?? balancePayable ?? (allTransactions.length ? livePayablePaise : (summary?.supplierOutstandingPaise || 0))
 
   const quickActions = [
     { label: 'Create bill', icon: ReceiptText, path: '/transactions?view=billing' },
@@ -386,29 +437,13 @@ export const Dashboard = () => {
   ))
   const overviewLinks = [
     ...(businessFeature.showInventory && canInventory
-      ? [{
-          title: 'Low-stock products',
-          description: 'Review inventory levels',
-          icon: Package,
-          path: '/inventory',
-        }]
+      ? [{ title: 'Low-stock products', description: 'Review inventory levels', icon: Package, path: '/inventory' }]
       : []),
     ...(businessFeature.operationType && canTransactions
-      ? [{
-          title: businessFeature.operationLabel,
-          description: businessFeature.mainFeature,
-          icon: Package,
-          path: '/business-operations',
-        }]
+      ? [{ title: businessFeature.operationLabel, description: businessFeature.mainFeature, icon: Package, path: '/business-operations' }]
       : []),
     ...(canCustomers && canInventory
-      ? [{
-          title: 'Outstanding payments',
-          description: 'Review customer balances',
-          icon: CircleAlert,
-          path: '/customers',
-          alert: true,
-        }]
+      ? [{ title: 'Outstanding payments', description: 'Review customer balances', icon: CircleAlert, path: '/customers', alert: true }]
       : []),
   ]
   const sparklineFor = (key) => dailySummaries.map((day) => ({ date: day.date, value: day[key] || 0 }))
@@ -436,35 +471,13 @@ export const Dashboard = () => {
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex w-fit rounded-lg border border-slate-200 bg-white p-1 shadow-sm" aria-label="Summary date range">
               {['Today', 'Week', 'Month'].map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  aria-pressed={period === item}
-                  onClick={() => setPeriod(item)}
-                  className={`rounded-md px-3 py-2 text-xs font-bold transition ${
-                    period === item
-                      ? 'bg-[#0B2447] text-white shadow-sm'
-                      : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700'
-                  }`}
-                >
-                  {item}
-                </button>
+                <button key={item} type="button" aria-pressed={period === item} onClick={() => setPeriod(item)} className={`rounded-md px-3 py-2 text-xs font-bold transition ${period === item ? 'bg-[#0B2447] text-white shadow-sm' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700'}`}>{item}</button>
               ))}
             </div>
-            <button
-              type="button"
-              onClick={() => setRefreshKey((key) => key + 1)}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 shadow-sm transition hover:bg-slate-50"
-            >
+            <button type="button" onClick={() => setRefreshKey((key) => key + 1)} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-600 shadow-sm transition hover:bg-slate-50">
               <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh
             </button>
-            {canTransactions && <button
-              type="button"
-              onClick={() => navigate('/transactions?view=billing')}
-              className="inline-flex items-center gap-2 rounded-lg bg-[#FF6B00] px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-[#F25F00] focus:outline-none focus:ring-2 focus:ring-[#FF6B00]/30"
-            >
-              <Plus size={15} /> Create sale
-            </button>}
+            {canTransactions && <button type="button" onClick={() => navigate('/transactions?view=billing')} className="inline-flex items-center gap-2 rounded-lg bg-[#FF6B00] px-3.5 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-[#F25F00] focus:outline-none focus:ring-2 focus:ring-[#FF6B00]/30"><Plus size={15} /> Create sale</button>}
           </div>
         </section>
 
@@ -482,8 +495,8 @@ export const Dashboard = () => {
             <DashboardMetric label="Total Sales" value={loading ? '…' : summary ? money(summary.salesPaise) : '—'} icon={ShoppingCart} tone="blue" chartData={sparklineFor('salesPaise')} chartLabel="Daily sales · 7 days" loading={metricLoading} chartError={sparklineError} />
             <DashboardMetric label="Total Purchases" value={loading ? '…' : summary ? money(summary.purchasesPaise) : '—'} icon={Truck} tone="amber" chartData={sparklineFor('purchasesPaise')} chartLabel="Daily purchases · 7 days" loading={metricLoading} chartError={sparklineError} />
             <DashboardMetric label="Gross Profit" value={loading ? '…' : summary ? money(summary.grossProfitPaise) : '—'} icon={TrendingUp} tone="teal" chartData={sparklineFor('grossProfitPaise')} chartLabel="Daily gross profit · 7 days" loading={metricLoading} chartError={sparklineError} />
-            <DashboardMetric label="Total Receivable" value={loading ? '…' : summary ? money(summary.customerOutstandingPaise) : '—'} icon={WalletCards} tone="violet" chartData={sparklineFor('receivedPaise')} chartLabel="Money received · 7 days" loading={metricLoading} chartError={sparklineError} />
-            <DashboardMetric label="Total Payable" value={loading ? '…' : summary ? money(summary.supplierOutstandingPaise) : '—'} icon={CircleAlert} tone="rose" chartData={sparklineFor('paidToSuppliersPaise')} chartLabel="Paid to suppliers · 7 days" loading={metricLoading} chartError={sparklineError} />
+            <DashboardMetric label="Total Receivable" value={loading ? '…' : money(receivablePaise)} icon={WalletCards} tone="violet" chartData={sparklineFor('customerOutstandingPaise')} chartLabel="Outstanding receivable · 7 days" loading={metricLoading} chartError={sparklineError} />
+            <DashboardMetric label="Total Payable" value={loading ? '…' : money(payablePaise)} icon={CircleAlert} tone="rose" chartData={sparklineFor('supplierOutstandingPaise')} chartLabel="Outstanding payable · 7 days" loading={metricLoading} chartError={sparklineError} />
             <DashboardMetric label="Cash Balance" value={loading ? '…' : financialPosition ? money(financialPosition.cashbookBalancePaise) : '—'} icon={Landmark} tone="cyan" chartData={cashBalanceTrend} chartLabel="Cash balance · 7 days" loading={metricLoading} chartError={sparklineError || (!financialPosition ? 'Balance unavailable' : '')} detail={financialPosition ? `Total opening investment: ${money(financialPosition.openingInvestmentPaise || 0)}` : ''} />
             <DashboardMetric label="Total Expenses" value={loading ? '…' : summary ? money(summary.expensesPaise) : '—'} icon={ArrowUpRight} tone="amber" chartData={sparklineFor('expensesPaise')} chartLabel="Daily expenses · 7 days" loading={metricLoading} chartError={sparklineError} />
             <DashboardMetric label="Net Profit" value={loading ? '…' : summary ? money(summary.netProfitPaise) : '—'} icon={ReceiptText} tone="navy" chartData={sparklineFor('netProfitPaise')} chartLabel="Daily net profit · 7 days" loading={metricLoading} chartError={sparklineError} />
@@ -492,7 +505,6 @@ export const Dashboard = () => {
 
         {(canReports || quickActions.length > 0 || canTransactions) && <section className="grid gap-4 xl:grid-cols-3">
           {canReports && <div className="xl:col-span-2"><SalesTrendChart rows={dailySales} loading={loading} error={trendError} period={period} /></div>}
-
           {quickActions.length > 0 && <article className="rounded-xl border border-slate-200/80 bg-white p-5 shadow-[0_5px_18px_rgba(27,45,73,0.04)]">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -502,18 +514,9 @@ export const Dashboard = () => {
             </div>
             <div className="mt-4 grid grid-cols-2 gap-2">
               {quickActions.map(({ label, icon: Icon, path }) => (
-                <button
-                  key={label}
-                  type="button"
-                  onClick={() => navigate(path)}
-                  className="group flex min-h-24 flex-col items-start justify-between rounded-lg border border-slate-200/80 bg-white p-3 text-left transition hover:border-[#FF6B00]/50 hover:bg-orange-50/40 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]/30"
-                >
-                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#FFF1E7] text-[#FF6B00] transition group-hover:scale-105">
-                    <Icon size={16} />
-                  </span>
-                  <span className="mt-2 flex w-full items-center justify-between gap-1 text-xs font-bold text-[#172B4D]">
-                    {label}<ArrowRight size={14} className="shrink-0 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-[#159A8A]" />
-                  </span>
+                <button key={label} type="button" onClick={() => navigate(path)} className="group flex min-h-24 flex-col items-start justify-between rounded-lg border border-slate-200/80 bg-white p-3 text-left transition hover:border-[#FF6B00]/50 hover:bg-orange-50/40 focus:outline-none focus:ring-2 focus:ring-[#FF6B00]/30">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#FFF1E7] text-[#FF6B00] transition group-hover:scale-105"><Icon size={16} /></span>
+                  <span className="mt-2 flex w-full items-center justify-between gap-1 text-xs font-bold text-[#172B4D]">{label}<ArrowRight size={14} className="shrink-0 text-slate-300 transition group-hover:translate-x-0.5 group-hover:text-[#159A8A]" /></span>
                 </button>
               ))}
             </div>
@@ -521,11 +524,7 @@ export const Dashboard = () => {
         </section>}
 
         {canReports && <section className="grid gap-4 lg:grid-cols-3">
-          <OutstandingSummary
-            receivablePaise={summary?.customerOutstandingPaise || 0}
-            payablePaise={summary?.supplierOutstandingPaise || 0}
-            loading={loading}
-          />
+          <OutstandingSummary receivablePaise={receivablePaise} payablePaise={payablePaise} loading={loading} />
           <article className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_5px_18px_rgba(27,45,73,0.04)]">
             <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-4">
               <div>
@@ -550,9 +549,7 @@ export const Dashboard = () => {
             <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-4 py-4">
               <div>
                 <h2 className="font-bold text-[#172B4D]">Stock alerts</h2>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  {loading ? 'Checking stock levels…' : `${summary?.lowStockProducts?.length || 0} items at or below minimum`}
-                </p>
+                <p className="mt-0.5 text-xs text-slate-500">{loading ? 'Checking stock levels…' : `${summary?.lowStockProducts?.length || 0} items at or below minimum`}</p>
               </div>
               <Package size={18} className="text-[#FF6B00]" />
             </div>
@@ -560,9 +557,7 @@ export const Dashboard = () => {
               {(summary?.lowStockProducts || []).slice(0, 5).map((product) => (
                 <div key={product.id} className="flex items-center justify-between gap-3 px-4 py-3">
                   <p className="min-w-0 truncate text-xs font-semibold text-slate-700">{product.name}</p>
-                  <span className="shrink-0 rounded-full bg-red-50 px-2 py-1 text-[10px] font-bold text-red-600">
-                    {product.stock} {product.unit}
-                  </span>
+                  <span className="shrink-0 rounded-full bg-red-50 px-2 py-1 text-[10px] font-bold text-red-600">{product.stock} {product.unit}</span>
                 </div>
               ))}
               {loading && !summary?.lowStockProducts?.length && <p className="px-4 py-8 text-center text-xs text-slate-400">Loading stock levels…</p>}
@@ -577,13 +572,7 @@ export const Dashboard = () => {
               <h2 className="font-bold text-[#172B4D]">Recent transactions</h2>
               <p className="mt-0.5 text-xs text-slate-500">Latest recorded activity</p>
             </div>
-            <button
-              type="button"
-              onClick={() => navigate('/transactions')}
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold text-[#0B2447] transition hover:bg-slate-50"
-            >
-              View all <ArrowRight size={14} />
-            </button>
+            <button type="button" onClick={() => navigate('/transactions')} className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-bold text-[#0B2447] transition hover:bg-slate-50">View all <ArrowRight size={14} /></button>
           </div>
           <div className="divide-y divide-slate-100">
             {activity.map((item) => {
@@ -591,23 +580,15 @@ export const Dashboard = () => {
               const party = item.customer?.name || item.supplier?.name || 'Shop'
               const initials = party.split(/\s+/).map((part) => part[0]).join('').slice(0, 2).toUpperCase()
               const transactionDate = item.transactionDate ? new Date(item.transactionDate) : null
-              const time = transactionDate && !Number.isNaN(transactionDate.getTime())
-                ? transactionDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
-                : ''
+              const time = transactionDate && !Number.isNaN(transactionDate.getTime()) ? transactionDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : ''
               return <div key={item._id} className="flex items-center gap-3 px-5 py-3">
-                <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[10px] font-bold ${
-                  isPayment ? 'bg-[#E8F7F4] text-[#118878]' : 'bg-[#EDF2F8] text-[#203A5F]'
-                }`}>
-                  {initials}
-                </span>
+                <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[10px] font-bold ${isPayment ? 'bg-[#E8F7F4] text-[#118878]' : 'bg-[#EDF2F8] text-[#203A5F]'}`}>{initials}</span>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-bold text-slate-800">{party}</p>
                   <p className="mt-0.5 truncate text-xs text-slate-500">{item.type} · {item.paymentMethod}</p>
                 </div>
                 <div className="shrink-0 text-right">
-                  <p className={`text-sm font-bold ${isPayment ? 'text-green-700' : 'text-slate-800'}`}>
-                    {isPayment ? '+' : ''}{money(item.amountPaise)}
-                  </p>
+                  <p className={`text-sm font-bold ${isPayment ? 'text-green-700' : 'text-slate-800'}`}>{isPayment ? '+' : ''}{money(item.amountPaise)}</p>
                   <p className="mt-0.5 text-[10px] text-slate-400">{time}</p>
                 </div>
               </div>
